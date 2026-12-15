@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Protocol version 2. Not wire compatible with 0.1.0.
 
 ### Breaking
+
+- `acceptNewPairing` needs `recoverySeenAt` to apply a `recover`; the delay is counted from it as well as from `notBefore`.
+- An epoch anchor no longer overrides a verified local pairing unless it names that same pairing.
 - Event kinds moved to the block 24260-24266 (24250-24254 overlapped another project). New kinds:
   24265 sealed pairing event, 24266 reserved, 34260 epoch anchor.
 - `PROTOCOL_VERSION` is 2. Every event carries `["proto","nostr-companion-pairing","2"]`, checked before

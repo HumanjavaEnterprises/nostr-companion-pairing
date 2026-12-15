@@ -27,7 +27,8 @@ versions). NIP-44 v2 is checked against the published spec vector.
 | Late approval | `approve` after `expiresAt` is refused on both sides. |
 | Another device or approver injects events | Author and `p` tag must match the pairing record. |
 | Extension silently re-pairs to skip the approver | Every change needs a signed transition from an enrolled approver, and records chain by epoch and `prevPairingId`. |
-| Extension wipes its state to restart at epoch 0 | The identity-signed epoch anchor (kind 34260) records the latest pairing; with it present, epoch 0 is rejected and a revoked pairing must be chained from. |
+| Extension wipes its state to restart at epoch 0 | The identity-signed epoch anchor (kind 34260) records the latest pairing; with it present, epoch 0 is rejected and a revoked pairing must be chained from. An anchor never overrides verified local state, because the identity key alone can mint one. |
+| Identity key holder backdates a `recover` to skip the delay | The delay is also counted from the local time the device first saw the `recover` (`recoverySeenAt`). |
 | Lost phone | A second enrolled approver can revoke the lost one immediately. With no approver left, the identity key can schedule a `recover` that applies only after a delay (default 72 h, minimum 24 h), which any enrolled approver can cancel. |
 | Tampered events or records | NIP-01 id and Schnorr signature checks; bindings must cover the canonical record exactly. |
 | Malformed or hostile input | Strict field sets, lengths, formats, no control or bidi override characters in human-readable text. |
@@ -63,3 +64,14 @@ versions). NIP-44 v2 is checked against the published spec vector.
   parameters the device will act on.
 - Publish a fresh epoch anchor after every pairing change, and pass the latest one to `acceptNewPairing`.
 - Pass every `cancel_recovery` seen to `acceptNewPairing` before applying a recovery.
+
+## Residual risks found in review
+
+- **Stolen phone can block recovery.** An enrolled approver can cancel every `recover`, so a thief holding
+  the only approver keeps the user out until a second approver exists. Enrolling a second approver is the
+  mitigation; the trade-off (cancel power versus lockout) is an open design decision.
+- **After a wipe the anchor is trusted.** With no local state, an anchor minted by someone holding the
+  identity key is accepted. That attacker can already sign as the user, so this adds no new power over the
+  identity, but it does bypass the approver gate for this extension.
+- **Anchor metadata.** The anchor's `d` and `proto` tags are public and show that the identity uses this
+  protocol, though not the pairing contents.

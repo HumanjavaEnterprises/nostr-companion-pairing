@@ -395,14 +395,14 @@ describe('multiple approvers and recovery', () => {
   it('identity-only recovery is rejected before notBefore and accepted after', () => {
     const { p0, next, rec, nb } = recoverySetup();
     expectCode(() => acceptNewPairing(p0, next, rec, nb - 1), 'NOT_YET_VALID');
-    expect(acceptNewPairing(p0, next, rec, nb)).toBe(next);
+    expect(acceptNewPairing(p0, next, rec, nb, { recoverySeenAt: T0 + 100 })).toBe(next);
     expect(next.record.epoch).toBe(1);
   });
 
   it('a cancel before notBefore voids the recovery', () => {
     const { a, p0, next, rec, nb } = recoverySetup();
     const cancel = authoriseTransition({ current: p0, approverSecretKey: a.approver, action: 'cancel_recovery', recoveryId: rec.id, now: T0 + 200 });
-    expectCode(() => acceptNewPairing(p0, next, rec, nb + 10, { cancellations: [cancel] }), 'UNAUTHORISED_TRANSITION');
+    expectCode(() => acceptNewPairing(p0, next, rec, nb + 10, { cancellations: [cancel], recoverySeenAt: T0 + 100 }), 'UNAUTHORISED_TRANSITION');
   });
 
   it('a cancel from a revoked approver is rejected and ignored', () => {
@@ -416,7 +416,7 @@ describe('multiple approvers and recovery', () => {
     const body = { v: 2, type: 'pairing-transition', action: 'cancel_recovery', pairingId: p2Rec.pairingId, nextPairingId: null, createdAt: T0 + 500, notBefore: null, recoveryId: rec.id };
     const cancel = signEvent({ kind: KINDS.PAIR_TRANSITION, created_at: T0 + 500, tags: [[...PROTO_TAG], ['pairing', p2Rec.pairingId]], content: canonicalJson(body) }, a.approver);
     expectCode(() => verifyTransition(p2, cancel, T0 + 501), 'UNAUTHORISED_TRANSITION');
-    expect(acceptNewPairing(p2, next, rec, T0 + 400 + RECOVERY_DELAY, { cancellations: [cancel] })).toBe(next);
+    expect(acceptNewPairing(p2, next, rec, T0 + 400 + RECOVERY_DELAY, { cancellations: [cancel], recoverySeenAt: T0 + 400 })).toBe(next);
   });
 
   it('recovery delay below the minimum is refused; approvers cannot sign recover; identity cannot sign others', () => {

@@ -163,6 +163,9 @@ null otherwise.
 - A `recover` may be applied from `notBefore` until `notBefore + 7 days`. It is void if any approver
   enrolled in the current record has signed a valid `cancel_recovery` naming it with
   `createdAt < notBefore`. A cancellation from a key that is not enrolled is ignored.
+- The identity key chooses `createdAt`, so the verifier MUST also count the delay from the local time it
+  first saw and verified the `recover` (`recoverySeenAt`): it applies only when `now >= notBefore` and
+  `now >= recoverySeenAt + (notBefore - createdAt)`. A backdated `recover` therefore cannot skip the delay.
 - A record that drops an approver without a SAS (`revoke_approver`) gets
   `pairingId = sha256(canonicalJson({ domain:"nostr-companion-pairing/v2/membership", prevPairingId, approverPubkeys, createdAt }))`.
 
@@ -184,8 +187,10 @@ key of the identity secret with its own public key):
 Only the owner can read it. The caller republishes it after every change; the library does no I/O.
 When several are found, the newest `created_at` wins, then the higher epoch.
 
-When accepting a candidate with an anchor present, the anchor is authoritative if its epoch is not lower
-than the local state:
+The anchor is signed by the identity key alone, so anyone holding that key can mint one. It therefore
+never outranks verified local state: with a local pairing present, an anchor is used only if it names that
+same pairing (for example to report it revoked), and any other anchor is ignored. With no local state
+(after a wipe) the anchor is authoritative:
 
 - `active`: the candidate is either the anchored pairing itself (restore), or a properly authorised
   change chaining from it. An epoch 0 pairing is rejected.

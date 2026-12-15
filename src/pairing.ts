@@ -529,10 +529,16 @@ export function verifyTransition(current: PairedState, authorisation: unknown, n
 }
 
 export interface AcceptNewPairingOptions {
-  /** Latest epoch anchor (see openEpochAnchor). Takes precedence over `current` when its epoch is not lower. */
+  /** Latest epoch anchor (see openEpochAnchor). Authoritative only when `current` is null or names the same pairing. */
   anchor?: EpochAnchor | null;
   /** cancel_recovery transitions seen so far. Invalid ones are ignored. */
   cancellations?: unknown[];
+  /**
+   * Required to apply a `recover`: the local time this device first saw and
+   * verified the recover event. The delay is counted from here, because the
+   * identity key chooses `createdAt` and could backdate it.
+   */
+  recoverySeenAt?: number;
 }
 
 function sameSet(a: string[], b: string[]): boolean {
@@ -541,7 +547,9 @@ function sameSet(a: string[], b: string[]): boolean {
 
 /**
  * Decide whether `candidate` may become the active pairing.
- * - With an anchor whose epoch is not lower than `current`, the anchor is authoritative.
+ * - With no local state, the anchor is authoritative. With local state, an anchor
+ *   is used only if it names the same pairing (e.g. to report it revoked);
+ *   any other anchor is ignored, since the identity key alone can mint one.
  * - Restoring the exact active pairing is always allowed.
  * - Nothing active: epoch 0, or (after an anchored revoke) a chain from the revoked pairing.
  * - Otherwise a transition from an enrolled approver (or a matured identity
@@ -561,7 +569,10 @@ export function acceptNewPairing(
   if (anchor) {
     const anchored = verifyPairedState(anchor.paired).record;
     if (anchored.identityPubkey !== next.identityPubkey) fail('UNAUTHORISED_TRANSITION', 'anchor is for another identity');
-    if (effective === null || anchored.epoch >= effective.record.epoch) {
+    // The anchor is identity-signed only, so it can never outrank a verified
+    // local pairing: anyone holding the identity key could mint one. With local
+    // state it may only report the status of that same pairing.
+    if (effective === null || anchored.pairingId === effective.record.pairingId) {
       if (anchor.status === 'active') effective = anchor.paired;
       else if (anchor.status === 'revoked') {
         effective = null;
@@ -603,6 +614,11 @@ export function acceptNewPairing(
     }
   } else if (t.action === 'recover') {
     if (now < (t.notBefore as number)) fail('NOT_YET_VALID', 'recovery delay has not passed');
+    const seenAt = options.recoverySeenAt;
+    if (seenAt === undefined) fail('MALFORMED', 'recover needs recoverySeenAt');
+    assertInt(seenAt, 'recoverySeenAt');
+    if (seenAt < t.createdAt - MAX_CLOCK_SKEW) fail('MALFORMED', 'recoverySeenAt before the recovery was created');
+    if (now < seenAt + ((t.notBefore as number) - t.createdAt)) fail('NOT_YET_VALID', 'recovery delay has not passed since it was first seen');
     for (const c of options.cancellations ?? []) {
       let ct: PairingTransition;
       try {
