@@ -13,7 +13,7 @@ A Nostr signer in a browser extension pairs with a phone approver app. When a si
 something sensitive (a decrypt, a payment), the extension sends an encrypted approval request to the phone
 over Nostr relays, and acts only on a signed approval bound to that exact request.
 
-> Status: **DRAFT 0.1.** Read **[SPEC.md](SPEC.md)** for the protocol and **[SECURITY.md](SECURITY.md)**
+> Status: **DRAFT 0.2 (protocol version 2).** Read **[SPEC.md](SPEC.md)** for the protocol and **[SECURITY.md](SECURITY.md)**
 > for the threat model. Event kinds are provisional.
 
 ## What it gives you
@@ -22,10 +22,16 @@ over Nostr relays, and acts only on a signed approval bound to that exact reques
   string (SAS) shown on both screens to defeat a man in the middle.
 - **Identity binding.** The pairing record is signed by the user's identity key and countersigned by the
   phone, so the approver belongs to that npub.
-- **No silent re-pairing.** Replacing or removing the approver needs a signed authorisation from the
-  current approver.
-- **Approval protocol.** Encrypted request (id, method, origin, summary, optional params hash, expiry,
-  nonce); signed approve or deny bound to the request hash; replay, expiry and wrong-device checks.
+- **One guess per offer.** Each offer accepts a single pair response, so a QR-reading attacker gets one
+  online SAS guess.
+- **Private bindings.** Binding and transition events travel sealed between the device and approver keys.
+- **No silent re-pairing.** Every change needs a signed authorisation from an enrolled approver. An
+  identity-signed epoch anchor stops a wiped extension from restarting at epoch 0.
+- **Up to three approvers and lost-phone recovery.** A second phone can revoke a lost one; with none left,
+  the identity key can schedule a delayed recovery that any approver can cancel.
+- **Approval protocol.** Encrypted request (id, method, origin, summary, params hash, expiry, nonce);
+  signed approve or deny bound to the request hash; per-method `paramsHash` rules; replay, expiry and
+  wrong-device checks.
 - **Pure functions.** No network I/O, no timers, no storage. You move events over your relays and persist
   the small state objects yourself.
 - Built on `@noble/curves`, `@noble/hashes` and `@noble/ciphers`. ESM, CommonJS and a browser bundle.
@@ -41,9 +47,9 @@ npm install nostr-companion-pairing
 
 ```ts
 import {
-  generateSecretKey, createPairingOffer, parsePairingUri, createPairResponse,
+  generateSecretKey, getPublicKey, createPairingOffer, parsePairingUri, createPairResponse,
   acceptPairResponse, createPairingRecord, signBindingAsIdentity, signBindingAsApprover,
-  verifyPairedState, acceptNewPairing,
+  sealPairingEvent, openPairingSeal, acceptNewPairing, createReplayState,
 } from 'nostr-companion-pairing';
 
 // Browser extension
@@ -57,34 +63,38 @@ const approverKey = generateSecretKey();
 const { event, pending: phonePending } = createPairResponse({ offer: scanned, approverSecretKey: approverKey, label: 'My phone' });
 // send `event` to the relay; show phonePending.sas
 
-// Browser extension, on receiving the event
-const pending = acceptPairResponse({ offer, deviceSecretKey: deviceKey, event });
-// show pending.sas; the user confirms both screens match
+// Browser extension, on receiving the event. One response per offer: keep the ledger until expiry.
+const { pending, replay } = acceptPairResponse({ offer, deviceSecretKey: deviceKey, event, replay: createReplayState() });
+// show pending.sas; the user confirms both screens match (on a mismatch, discard and make a new offer)
 const record = createPairingRecord({ pending, sasConfirmed: true });
 const identityBinding = signBindingAsIdentity(record, identitySecretKey);
-// send record + identityBinding to the phone (privately); the phone checks it and countersigns
+// send it to the phone sealed; the phone opens it, checks it and countersigns
+const sealed = sealPairingEvent({ inner: identityBinding, senderSecretKey: deviceKey, recipientPubkey: pending.approverPubkey });
+const inner = openPairingSeal({ event: sealed, recipientSecretKey: approverKey, expectedSenders: [record.devicePubkey] });
 const approverBinding = signBindingAsApprover(record, approverKey);
 
-const paired = acceptNewPairing(null, { record, identityBinding, approverBinding });
+const paired = acceptNewPairing(null, { record, identityBinding: inner, approverBindings: [approverBinding] });
 ```
 
 ## Approving a request
 
 ```ts
 import { createApprovalRequest, openApprovalRequest, createApprovalResponse,
-  verifyApprovalResponse, createReplayState } from 'nostr-companion-pairing';
+  verifyApprovalResponse, verifyRequestParams, createReplayState } from 'nostr-companion-pairing';
 
-// Extension
-const { request, event } = createApprovalRequest({
+// Extension: `events` holds one event per enrolled approver; paramsHash is computed from params
+const { request, events } = createApprovalRequest({
   paired, deviceSecretKey: deviceKey,
   method: 'nip44_decrypt', origin: 'https://app.example.com',
-  summary: 'Decrypt a message from alice', paramsHash,
+  summary: 'Decrypt a message from alice', params: { peerPubkey: alicePubkey, ciphertext },
 });
+const event = events[0];
 
 // Phone
 let phoneReplay = createReplayState();
 const opened = openApprovalRequest({ paired, approverSecretKey: approverKey, event, replay: phoneReplay });
 phoneReplay = opened.replay; // persist
+verifyRequestParams(opened.request, { peerPubkey: alicePubkey, ciphertext }); // what the phone displays
 const { event: reply } = createApprovalResponse({ paired, approverSecretKey: approverKey, request: opened.request, decision: 'approve' });
 
 // Extension
@@ -94,16 +104,27 @@ extReplay = result.replay; // persist
 if (result.decision === 'approve') { /* act */ }
 ```
 
-## Re-pairing and unpairing
+## Re-pairing, approvers, recovery and unpairing
 
 ```ts
-// Phone (current approver) authorises
+// Phone (an enrolled approver) authorises; send `auth` sealed
 const auth = authoriseTransition({ current: paired, approverSecretKey: approverKey, action: 'replace', nextPairingId: next.record.pairingId });
-// Anyone holding the current pairing
-const active = acceptNewPairing(paired, next, auth);
+const active = acceptNewPairing(paired, next, auth, undefined, { anchor });
+
+// Second phone: SAS-pair it with mode 'add_approver', authorise with action 'add_approver'.
+// Drop a lost phone: createRecordWithoutApprover + action 'revoke_approver'.
+
+// No approver left: the identity key schedules a recovery (default 72 h delay)
+const rec = authoriseRecovery({ current: paired, identitySecretKey, nextPairingId: next.record.pairingId });
+// after the delay, unless an approver cancelled it
+acceptNewPairing(paired, next, rec, undefined, { cancellations });
 
 const revoke = authoriseTransition({ current: paired, approverSecretKey: approverKey, action: 'revoke' });
 applyRevocation(paired, revoke); // returns null
+
+// After every change, publish an anchor so a wiped extension cannot restart at epoch 0
+const anchorEvent = createEpochAnchor({ paired: active, status: 'active', identitySecretKey });
+const anchor = latestEpochAnchor(fetchedAnchorEvents, identitySecretKey);
 ```
 
 ## API
@@ -112,21 +133,36 @@ applyRevocation(paired, revoke); // returns null
 | --- | --- | --- |
 | `createPairingOffer`, `encodePairingUri` | Browser | Offer and QR URI |
 | `parsePairingUri` | Phone | Strict URI parsing |
-| `createPairResponse` | Phone | Kind 24250 response and SAS |
-| `acceptPairResponse` | Browser | Verify response, derive SAS |
+| `createPairResponse` | Phone | Kind 24260 response and SAS |
+| `acceptPairResponse` | Browser | Verify response (one per offer), derive SAS |
 | `computeSas` | Both | SAS from transcript hash |
-| `createPairingRecord`, `validatePairingRecord` | Both | Record after SAS confirmation |
-| `signBindingAsIdentity`, `signBindingAsApprover`, `verifyPairedState` | Both | Kind 24251 bindings |
-| `authoriseTransition`, `verifyTransition`, `acceptNewPairing`, `applyRevocation` | Both | Kind 24254 re-pair and unpair |
-| `createApprovalRequest`, `openApprovalRequest` | Browser, Phone | Kind 24252 |
-| `createApprovalResponse`, `verifyApprovalResponse` | Phone, Browser | Kind 24253 |
+| `createPairingRecord`, `createRecordWithoutApprover`, `validatePairingRecord` | Both | Records |
+| `signBindingAsIdentity`, `signBindingAsApprover`, `verifyPairedState` | Both | Kind 24261 bindings |
+| `sealPairingEvent`, `openPairingSeal` | Both | Kind 24265 private wrapper |
+| `authoriseTransition`, `authoriseRecovery`, `verifyTransition`, `acceptNewPairing`, `applyRevocation` | Both | Kind 24264 transitions |
+| `createEpochAnchor`, `openEpochAnchor`, `latestEpochAnchor` | Browser | Kind 34260 anchor |
+| `createApprovalRequest`, `openApprovalRequest` | Browser, Phone | Kind 24262 |
+| `createApprovalResponse`, `verifyApprovalResponse` | Phone, Browser | Kind 24263 |
+| `computeParamsHash`, `verifyRequestParams` | Both | Per-method params hash |
 | `hashApprovalRequest`, `validateApprovalRequest` | Both | Request hash and validation |
 | `createReplayState`, `recordOnce`, `pruneReplayState` | Both | Pure replay ledger |
 | `createWakePayload` | Either | Content-free push payload |
 | `generateSecretKey`, `getPublicKey`, `signEvent`, `verifyEvent`, `nip44Encrypt`, `nip44Decrypt`, `getConversationKey` | Both | Primitives |
 
 Every rejection throws `PairingError` with a stable `code` (`EXPIRED`, `REPLAY`, `WRONG_SENDER`,
-`REQUEST_MISMATCH`, `UNAUTHORISED_TRANSITION`, and so on).
+`WRONG_PROTOCOL`, `REQUEST_MISMATCH`, `UNAUTHORISED_TRANSITION`, and so on). `toResult` and the `try*`
+wrappers (`tryAcceptPairResponse`, `tryVerifyPairedState`, `tryAcceptNewPairing`, `tryOpenApprovalRequest`,
+`tryVerifyApprovalResponse` and others) return `{ ok: true, value } | { ok: false, code, reason }` and never
+throw.
+
+### Differences from nostr-pq-shadow
+
+The sibling `nostr-pq-shadow` verifiers return `{ ok: false, reason }` and never throw. This library
+throws by default because pairing callers branch on many failure classes (`REPLAY`, `EXPIRED`,
+`UNAUTHORISED_TRANSITION`, ...), which a bare reason string cannot carry without string matching. The
+`try*` wrappers give the same `{ ok }` shape with a typed `code` added. Both packages pin
+`@noble/hashes` and `@noble/curves` at 2.5.0; this one also pins `@noble/ciphers` 2.5.0 for NIP-44, which
+the sibling does not use.
 
 ## Development
 

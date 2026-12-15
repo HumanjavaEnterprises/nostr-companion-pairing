@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - unreleased
+
+Protocol version 2. Not wire compatible with 0.1.0.
+
+### Breaking
+- Event kinds moved to the block 24260-24266 (24250-24254 overlapped another project). New kinds:
+  24265 sealed pairing event, 24266 reserved, 34260 epoch anchor.
+- `PROTOCOL_VERSION` is 2. Every event carries `["proto","nostr-companion-pairing","2"]`, checked before
+  decrypt or parse (new error code `WRONG_PROTOCOL`). Offer URIs use `v=2`.
+- `PairingRecord.approverPubkey` is now `approverPubkeys` (1 to 3); `PairedState.approverBinding` is now
+  `approverBindings`.
+- `acceptPairResponse` takes a `replay` ledger and returns `{ pending, replay }`.
+- Binding and transition events no longer carry a `p` tag and are sent only inside the sealed kind.
+- Transition content adds `notBefore` and `recoveryId`.
+- Approval requests for listed methods require `paramsHash`.
+- Wake payload is a constant 256-byte string with `v: 2`.
+
+### Added
+- One pair response per offer (closes repeated online SAS guessing).
+- `sealPairingEvent` / `openPairingSeal` private wrapper for bindings and transitions.
+- `computeParamsHash`, `verifyRequestParams`, per-method rules for signing, encrypt, decrypt,
+  `get_public_key` and `pay_invoice`.
+- Multiple approvers: `add_approver`, `revoke_approver`, `createRecordWithoutApprover`; approval requests
+  fan out to every approver and any approver may answer.
+- Lost-phone recovery: `authoriseRecovery` (identity key, delayed), `cancel_recovery`.
+- Epoch anchor: `createEpochAnchor`, `openEpochAnchor`, `latestEpochAnchor`, and an `anchor` option on
+  `acceptNewPairing`.
+- Non-throwing `try*` wrappers and `toResult`.
+
+### Changed
+- `@noble/hashes`, `@noble/curves` and `@noble/ciphers` pinned to 2.5.0.
+
 ## [0.1.0] - unreleased
 
 ### Added

@@ -8,6 +8,9 @@ import {
   signBindingAsApprover,
   signBindingAsIdentity,
   PairingError,
+  createReplayState,
+  type AcceptPairResponseOptions,
+  type PendingPairing,
   type PairedState,
   type PairingErrorCode,
   type PairingRecord,
@@ -29,13 +32,18 @@ export function newActors(): Actors {
 export function pair(a: Actors, previous?: PairingRecord, now = T0): PairedState {
   const { offer } = createPairingOffer({ deviceSecretKey: a.device, identityPubkey: getPublicKey(a.identity), relays: RELAYS, now });
   const phone = createPairResponse({ offer, approverSecretKey: a.approver, label: 'Test phone', now: now + 5 });
-  const browser = acceptPairResponse({ offer, deviceSecretKey: a.device, event: phone.event, now: now + 6 });
+  const browser = acc({ offer, deviceSecretKey: a.device, event: phone.event, now: now + 6 });
   const record = createPairingRecord({ pending: browser, sasConfirmed: true, previous, now: now + 10 });
   return {
     record,
     identityBinding: signBindingAsIdentity(record, a.identity, now + 10),
-    approverBinding: signBindingAsApprover(record, a.approver, now + 10),
+    approverBindings: [signBindingAsApprover(record, a.approver, now + 10)],
   };
+}
+
+/** acceptPairResponse with a fresh ledger, returning only the pending state. */
+export function acc(o: Omit<AcceptPairResponseOptions, 'replay'>): PendingPairing {
+  return acceptPairResponse({ replay: createReplayState(), ...o }).pending;
 }
 
 export function expectCode(fn: () => unknown, code: PairingErrorCode): void {

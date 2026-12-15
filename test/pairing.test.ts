@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   acceptNewPairing,
-  acceptPairResponse,
-  applyRevocation,
+    applyRevocation,
   authoriseTransition,
   canonicalJson,
   computeSas,
@@ -20,8 +19,9 @@ import {
   verifyTransition,
   KINDS,
   TRANSITION_TTL,
+  PROTO_TAG,
 } from '../src/index.js';
-import { RELAYS, T0, expectCode, newActors, pair } from './helpers.js';
+import { RELAYS, T0, acc, expectCode, newActors, pair } from './helpers.js';
 
 function offerFor(a = newActors(), now = T0) {
   return { a, ...createPairingOffer({ deviceSecretKey: a.device, identityPubkey: getPublicKey(a.identity), relays: RELAYS, now }) };
@@ -45,7 +45,7 @@ describe('pairing offer URI', () => {
     expectCode(() => parsePairingUri(uri.replace('?', ''), T0), 'MALFORMED');
     expectCode(() => parsePairingUri(uri + '&extra=1', T0), 'MALFORMED');
     expectCode(() => parsePairingUri(uri + '&secret=' + offer.secret, T0), 'MALFORMED');
-    expectCode(() => parsePairingUri(uri.replace('v=1', 'v=2'), T0), 'MALFORMED');
+    expectCode(() => parsePairingUri(uri.replace('v=2', 'v=3'), T0), 'WRONG_PROTOCOL');
     expectCode(() => parsePairingUri(uri.replace(offer.secret, offer.secret.slice(2)), T0), 'MALFORMED');
     expectCode(() => parsePairingUri(uri.replace(offer.secret, offer.secret.toUpperCase()), T0), 'MALFORMED');
     expectCode(() => parsePairingUri(encodePairingUri({ ...offer, relays: ['http://x'] }), T0), 'MALFORMED');
@@ -66,7 +66,7 @@ describe('pair response and SAS', () => {
   it('both sides derive the same SAS and pairing id', () => {
     const { a, offer } = offerFor();
     const phone = createPairResponse({ offer, approverSecretKey: a.approver, label: 'Phone', now: T0 + 5 });
-    const browser = acceptPairResponse({ offer, deviceSecretKey: a.device, event: phone.event, now: T0 + 6 });
+    const browser = acc({ offer, deviceSecretKey: a.device, event: phone.event, now: T0 + 6 });
     expect(browser.sas).toMatch(/^[0-9]{6}$/);
     expect(browser.sas).toBe(phone.pending.sas);
     expect(browser.transcriptHash).toBe(phone.pending.transcriptHash);
@@ -77,7 +77,7 @@ describe('pair response and SAS', () => {
     const { a, offer } = offerFor();
     const real = createPairResponse({ offer, approverSecretKey: a.approver, label: 'Phone', now: T0 + 5 });
     const attacker = createPairResponse({ offer, approverSecretKey: generateSecretKey(), label: 'Phone', now: T0 + 5 });
-    const browserSees = acceptPairResponse({ offer, deviceSecretKey: a.device, event: attacker.event, now: T0 + 6 });
+    const browserSees = acc({ offer, deviceSecretKey: a.device, event: attacker.event, now: T0 + 6 });
     expect(browserSees.sas).not.toBe(real.pending.sas);
     expect(browserSees.approverPubkey).not.toBe(real.pending.approverPubkey);
   });
@@ -86,26 +86,26 @@ describe('pair response and SAS', () => {
     const { a, offer } = offerFor();
     const guessed = { ...offer, secret: 'ab'.repeat(32) };
     const r = createPairResponse({ offer: guessed, approverSecretKey: a.approver, label: 'Phone', now: T0 + 5 });
-    expectCode(() => acceptPairResponse({ offer, deviceSecretKey: a.device, event: r.event, now: T0 + 6 }), 'SECRET_MISMATCH');
+    expectCode(() => acc({ offer, deviceSecretKey: a.device, event: r.event, now: T0 + 6 }), 'SECRET_MISMATCH');
   });
 
   it('rejects a response for another device', () => {
     const { a, offer } = offerFor();
     const other = offerFor();
     const r = createPairResponse({ offer: other.offer, approverSecretKey: a.approver, label: 'Phone', now: T0 + 5 });
-    expectCode(() => acceptPairResponse({ offer, deviceSecretKey: a.device, event: r.event, now: T0 + 6 }), 'WRONG_RECIPIENT');
-    expectCode(() => acceptPairResponse({ offer, deviceSecretKey: other.a.device, event: r.event, now: T0 + 6 }), 'WRONG_RECIPIENT');
+    expectCode(() => acc({ offer, deviceSecretKey: a.device, event: r.event, now: T0 + 6 }), 'WRONG_RECIPIENT');
+    expectCode(() => acc({ offer, deviceSecretKey: other.a.device, event: r.event, now: T0 + 6 }), 'WRONG_RECIPIENT');
   });
 
   it('rejects tampered, wrong-kind and expired responses', () => {
     const { a, offer } = offerFor();
     const r = createPairResponse({ offer, approverSecretKey: a.approver, label: 'Phone', now: T0 + 5 });
-    expectCode(() => acceptPairResponse({ offer, deviceSecretKey: a.device, event: { ...r.event, content: r.event.content.slice(0, -4) + 'AAAA' }, now: T0 + 6 }), 'BAD_SIGNATURE');
-    const resigned = signEvent({ kind: KINDS.PAIR_RESPONSE, created_at: T0, tags: [['p', offer.devicePubkey]], content: 'AAAA' }, a.approver);
-    expectCode(() => acceptPairResponse({ offer, deviceSecretKey: a.device, event: resigned, now: T0 + 6 }), 'DECRYPT_FAILED');
+    expectCode(() => acc({ offer, deviceSecretKey: a.device, event: { ...r.event, content: r.event.content.slice(0, -4) + 'AAAA' }, now: T0 + 6 }), 'BAD_SIGNATURE');
+    const resigned = signEvent({ kind: KINDS.PAIR_RESPONSE, created_at: T0, tags: [[...PROTO_TAG], ['p', offer.devicePubkey]], content: 'AAAA' }, a.approver);
+    expectCode(() => acc({ offer, deviceSecretKey: a.device, event: resigned, now: T0 + 6 }), 'DECRYPT_FAILED');
     const wrongKind = signEvent({ ...r.event, kind: 1 }, a.approver);
-    expectCode(() => acceptPairResponse({ offer, deviceSecretKey: a.device, event: wrongKind, now: T0 + 6 }), 'WRONG_KIND');
-    expectCode(() => acceptPairResponse({ offer, deviceSecretKey: a.device, event: r.event, now: T0 + 1000 }), 'EXPIRED');
+    expectCode(() => acc({ offer, deviceSecretKey: a.device, event: wrongKind, now: T0 + 6 }), 'WRONG_KIND');
+    expectCode(() => acc({ offer, deviceSecretKey: a.device, event: r.event, now: T0 + 1000 }), 'EXPIRED');
     expectCode(() => createPairResponse({ offer, approverSecretKey: a.approver, label: 'Phone', now: T0 + 1000 }), 'EXPIRED');
   });
 
@@ -142,10 +142,10 @@ describe('pairing record and bindings', () => {
     const s = pair(a);
     expectCode(() => signBindingAsIdentity(s.record, a.device), 'WRONG_SENDER');
     expectCode(() => signBindingAsApprover(s.record, a.identity), 'WRONG_SENDER');
-    expectCode(() => verifyPairedState({ ...s, identityBinding: s.approverBinding }), 'WRONG_SENDER');
-    const tampered = { ...s.record, approverPubkey: getPublicKey(generateSecretKey()) };
+    expectCode(() => verifyPairedState({ ...s, identityBinding: s.approverBindings[0] }), 'WRONG_SENDER');
+    const tampered = { ...s.record, approverPubkeys: [getPublicKey(generateSecretKey())] };
     expectCode(() => verifyPairedState({ ...s, record: tampered }), 'PAIRING_MISMATCH');
-    const forged = signEvent({ kind: KINDS.PAIR_BINDING, created_at: T0, tags: [['pairing', s.record.pairingId]], content: canonicalJson(s.record) }, generateSecretKey());
+    const forged = signEvent({ kind: KINDS.PAIR_BINDING, created_at: T0, tags: [[...PROTO_TAG], ['pairing', s.record.pairingId]], content: canonicalJson(s.record) }, generateSecretKey());
     expectCode(() => verifyPairedState({ ...s, identityBinding: forged }), 'WRONG_SENDER');
     expectCode(() => verifyPairedState({ ...s, record: { ...s.record, extra: 1 } as never }), 'MALFORMED');
     expectCode(() => verifyPairedState({ ...s, record: { ...s.record, epoch: 1 } }), 'MALFORMED');
@@ -177,8 +177,8 @@ describe('unpair and re-pair authorisation', () => {
     const current = pair(a);
     const next = pair({ ...a, approver: generateSecretKey() }, current.record);
     expectCode(() => authoriseTransition({ current, approverSecretKey: a.device, action: 'replace', nextPairingId: next.record.pairingId }), 'WRONG_SENDER');
-    const content = canonicalJson({ v: 1, type: 'pairing-transition', action: 'replace', pairingId: current.record.pairingId, nextPairingId: next.record.pairingId, createdAt: T0 + 20 });
-    const fake = signEvent({ kind: KINDS.PAIR_TRANSITION, created_at: T0 + 20, tags: [['pairing', current.record.pairingId]], content }, a.identity);
+    const content = canonicalJson({ v: 2, type: 'pairing-transition', action: 'replace', pairingId: current.record.pairingId, nextPairingId: next.record.pairingId, createdAt: T0 + 20, notBefore: null, recoveryId: null });
+    const fake = signEvent({ kind: KINDS.PAIR_TRANSITION, created_at: T0 + 20, tags: [[...PROTO_TAG], ['pairing', current.record.pairingId]], content }, a.identity);
     expectCode(() => acceptNewPairing(current, next, fake, T0 + 30), 'UNAUTHORISED_TRANSITION');
   });
 

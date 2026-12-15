@@ -1,6 +1,6 @@
 {
   "name": "nostr-companion-pairing",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pair a Nostr signer in a browser extension with a phone approver app over Nostr relays. Pairing with a short authentication string, identity-bound pairing records, authorised re-pairing and unpairing, and a signed approve/deny protocol with replay and expiry protection. Pure functions, no network I/O. ESM + CommonJS + browser bundle.",
   "type": "module",
   "main": "./dist/index.js",
@@ -56,9 +56,9 @@
   },
   "homepage": "https://github.com/HumanjavaEnterprises/nostr-companion-pairing#readme",
   "dependencies": {
-    "@noble/ciphers": "2.4.0",
-    "@noble/curves": "2.3.0",
-    "@noble/hashes": "2.3.0"
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

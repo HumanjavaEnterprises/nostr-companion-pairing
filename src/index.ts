@@ -20,3 +20,6 @@ export {
 export * from './pairing.js';
 export * from './approval.js';
 export * from './replay.js';
+export * from './params.js';
+export * from './wrap.js';
+export * from './result.js';

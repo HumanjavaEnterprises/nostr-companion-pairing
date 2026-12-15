@@ -6,6 +6,7 @@ export type PairingErrorCode =
   | 'MALFORMED'
   | 'BAD_SIGNATURE'
   | 'WRONG_KIND'
+  | 'WRONG_PROTOCOL'
   | 'WRONG_SENDER'
   | 'WRONG_RECIPIENT'
   | 'DECRYPT_FAILED'
