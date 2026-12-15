@@ -85,7 +85,7 @@ Protocol version 2. Not wire compatible with 0.1.0.
 ### Changed
 - `@noble/hashes`, `@noble/curves` and `@noble/ciphers` pinned to 2.5.0.
 
-## [0.1.0] - unreleased
+## [0.1.0] - not published
 
 ### Added
 - Pairing offer URI (`nostr+companionpair:`) with one-time secret and expiry.

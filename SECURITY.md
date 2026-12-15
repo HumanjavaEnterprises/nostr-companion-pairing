@@ -7,7 +7,7 @@ in a public issue.
 
 ## Status
 
-This is a DRAFT protocol (protocol version 3, package 0.3.0, unreleased). It has not been independently audited. The cryptography is
+This is a DRAFT protocol (protocol version 3, package 0.4.0). It has not been independently audited. The cryptography is
 delegated to the audited `@noble/curves`, `@noble/hashes` and `@noble/ciphers` packages (pinned exact
 versions). NIP-44 v2 is checked against the published spec vector.
 
