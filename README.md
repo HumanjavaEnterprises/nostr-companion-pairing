@@ -237,3 +237,7 @@ npm run check:pkg   # publint, are-the-types-wrong, npm pack --dry-run
 ## License
 
 MIT
+
+## Support
+
+☕ If this project saved you time or taught you something, you can [buy me a coffee](https://buymeacoffee.com/vveerrgg). Built and shared freely by [@vveerrgg](https://github.com/vveerrgg).
