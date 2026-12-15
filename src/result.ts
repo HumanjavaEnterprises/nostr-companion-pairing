@@ -3,7 +3,8 @@
  * The throwing functions remain the primary API: callers branch on many typed
  * codes, which a bare reason string cannot carry without string matching.
  */
-import { acceptPairResponse, acceptNewPairing, openEpochAnchor, verifyPairedState, verifyTransition } from './pairing.js';
+import { acceptPairResponse, acceptNewPairing, authoriseRecovery, openEpochAnchor, verifyPairedState, verifyTransition } from './pairing.js';
+import { parseRecoveryCode } from './recovery.js';
 import { openApprovalRequest, verifyApprovalResponse } from './approval.js';
 import { PairingError, type PairingErrorCode } from './errors.js';
 
@@ -30,3 +31,5 @@ export const tryAcceptNewPairing = wrap(acceptNewPairing);
 export const tryOpenEpochAnchor = wrap(openEpochAnchor);
 export const tryOpenApprovalRequest = wrap(openApprovalRequest);
 export const tryVerifyApprovalResponse = wrap(verifyApprovalResponse);
+export const tryParseRecoveryCode = wrap(parseRecoveryCode);
+export const tryAuthoriseRecovery = wrap(authoriseRecovery);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  RECOVERY_DELAY,
+  DEFAULT_RECOVERY_DELAYS,
   acceptNewPairing,
   authoriseRecovery,
   createEpochAnchor,
@@ -8,6 +8,8 @@ import {
   openEpochAnchor,
 } from '../src/index.js';
 import { T0, expectCode, newActors, pair } from './helpers.js';
+
+const RECOVERY_DELAY = DEFAULT_RECOVERY_DELAYS.identityOnly;
 
 describe('checker: identity-key-only takeover', () => {
   it('a forged anchor cannot override a verified local pairing', () => {
@@ -34,7 +36,7 @@ describe('checker: identity-key-only takeover', () => {
     const newPhone = generateSecretKey();
     const next = pair({ ...a, approver: newPhone }, p0.record, T0 + 50);
     const backdated = T0 + 100;
-    const rec = authoriseRecovery({ current: p0, identitySecretKey: a.identity, nextPairingId: next.record.pairingId, now: backdated });
+    const rec = authoriseRecovery({ current: p0, identitySecretKey: a.identity, nextPairingId: next.record.pairingId, mode: 'identity', now: backdated });
     // First seen by the extension only now, long after its claimed createdAt.
     const seen = backdated + RECOVERY_DELAY;
     expectCode(() => acceptNewPairing(p0, next, rec, seen + 1, { recoverySeenAt: seen }), 'NOT_YET_VALID');

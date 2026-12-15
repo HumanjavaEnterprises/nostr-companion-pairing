@@ -5,7 +5,7 @@
 export const KINDS = {
   /** Approver (phone) answers a pairing offer. Encrypted to the device key. */
   PAIR_RESPONSE: 24260,
-  /** Inner event: pairing binding, signed by the identity key and by each approver key. Sent only inside PAIR_SEALED. */
+  /** Inner event: pairing binding, signed by the identity key and by the approver key. Sent only inside PAIR_SEALED. */
   PAIR_BINDING: 24261,
   /** Device asks an approver to approve something. Encrypted to that approver key. */
   APPROVAL_REQUEST: 24262,
@@ -22,12 +22,10 @@ export const KINDS = {
 } as const;
 
 export const PROTOCOL_ID = 'nostr-companion-pairing';
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 /** Every event in this protocol carries exactly this tag. */
 export const PROTO_TAG: readonly string[] = ['proto', PROTOCOL_ID, String(PROTOCOL_VERSION)];
 export const URI_SCHEME = 'nostr+companionpair:';
-/** Maximum number of enrolled approvers per pairing. */
-export const MAX_APPROVERS = 3;
 
 export interface UnsignedEvent {
   pubkey: string;
@@ -71,8 +69,8 @@ export interface PairingRecord {
   pairingId: string;
   identityPubkey: string;
   devicePubkey: string;
-  /** 1 to MAX_APPROVERS distinct approver keys. Any one of them may authorise. */
-  approverPubkeys: string[];
+  /** The one approver key (the phone app) of this pairing. */
+  approverPubkey: string;
   relays: string[];
   label: string;
   createdAt: number;
@@ -80,13 +78,41 @@ export interface PairingRecord {
   epoch: number;
   /** pairingId of the pairing this one replaces, or null for epoch 0. */
   prevPairingId: string | null;
+  /** Recovery delays in seconds, fixed when the record is signed. Always present. */
+  recoveryDelays: RecoveryDelays;
+  /** Salted commitment to the recovery code, or null when no code was set up. */
+  recoveryCode: RecoveryCodeCommitment | null;
 }
 
-/** A fully established pairing: the record, the identity signature and one signature per approver (same order). */
+/** Delays (seconds) before each kind of identity-signed recovery may apply. */
+export interface RecoveryDelays {
+  /** Identity key plus recovery code. Cannot be cancelled. Default 24h, minimum 1h. */
+  withCode: number;
+  /** Identity key only. The approver may cancel. Default 72h, minimum 24h. */
+  identityOnly: number;
+  /** Identity key only, after the approver cancelled the per-pairing maximum. Cannot be cancelled. Default 30 days. */
+  escalated: number;
+}
+
+/** What the record stores about the recovery code: never the code itself. */
+export interface RecoveryCodeCommitment {
+  /** x-only public key of the key derived from the code and salt (64 hex). */
+  commitment: string;
+  /** Random per-pairing salt (64 hex). */
+  salt: string;
+}
+
+/** A formatted recovery code, e.g. "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX". */
+export type RecoveryCode = string;
+
+/** How a `recover` transition is authorised. */
+export type RecoveryMode = 'code' | 'identity' | 'escalated';
+
+/** A fully established pairing: the record, the identity signature and the approver signature. */
 export interface PairedState {
   record: PairingRecord;
   identityBinding: NostrEvent;
-  approverBindings: NostrEvent[];
+  approverBinding: NostrEvent;
 }
 
 export type ApprovalDecision = 'approve' | 'deny';
@@ -120,26 +146,26 @@ export interface ApprovalResponse {
   respondedAt: number;
 }
 
-export type TransitionAction =
-  | 'revoke'
-  | 'replace'
-  | 'add_approver'
-  | 'revoke_approver'
-  | 'recover'
-  | 'cancel_recovery';
+export type TransitionAction = 'revoke' | 'replace' | 'recover' | 'cancel_recovery';
 
 export interface PairingTransition {
   v: number;
   type: 'pairing-transition';
   action: TransitionAction;
   pairingId: string;
-  /** Required for replace, add_approver, revoke_approver and recover; null otherwise. */
+  /** Required for replace and recover; null otherwise. */
   nextPairingId: string | null;
   createdAt: number;
   /** recover only: earliest time the recovery may be applied; null otherwise. */
   notBefore: number | null;
   /** cancel_recovery only: event id of the recover transition being cancelled; null otherwise. */
   recoveryId: string | null;
+  /** recover only: how the recovery is authorised; null otherwise. */
+  mode: RecoveryMode | null;
+  /** recover with mode "code" only: BIP-340 signature by the code-derived key (128 hex); null otherwise. */
+  recoveryProof: string | null;
+  /** recover with mode "escalated" only: the approver-signed cancel_recovery events; null otherwise. */
+  cancellations: NostrEvent[] | null;
 }
 
 /** Decrypted content of an epoch anchor. */

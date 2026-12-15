@@ -25,3 +25,6 @@ coverage/
 
 # Project specific
 dist/
+
+# Generated API docs
+docs/

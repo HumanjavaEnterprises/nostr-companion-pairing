@@ -14,6 +14,7 @@ import {
   type PairedState,
   type PairingErrorCode,
   type PairingRecord,
+  type RecoveryDelays,
 } from '../src/index.js';
 
 export const T0 = 1_800_000_000;
@@ -29,15 +30,20 @@ export function newActors(): Actors {
   return { identity: generateSecretKey(), device: generateSecretKey(), approver: generateSecretKey() };
 }
 
-export function pair(a: Actors, previous?: PairingRecord, now = T0): PairedState {
+export interface PairOptions {
+  recoveryCode?: Uint8Array | null;
+  recoveryDelays?: Partial<RecoveryDelays>;
+}
+
+export function pair(a: Actors, previous?: PairingRecord, now = T0, opts: PairOptions = {}): PairedState {
   const { offer } = createPairingOffer({ deviceSecretKey: a.device, identityPubkey: getPublicKey(a.identity), relays: RELAYS, now });
   const phone = createPairResponse({ offer, approverSecretKey: a.approver, label: 'Test phone', now: now + 5 });
   const browser = acc({ offer, deviceSecretKey: a.device, event: phone.event, now: now + 6 });
-  const record = createPairingRecord({ pending: browser, sasConfirmed: true, previous, now: now + 10 });
+  const record = createPairingRecord({ pending: browser, sasConfirmed: true, previous, now: now + 10, ...opts });
   return {
     record,
     identityBinding: signBindingAsIdentity(record, a.identity, now + 10),
-    approverBindings: [signBindingAsApprover(record, a.approver, now + 10)],
+    approverBinding: signBindingAsApprover(record, a.approver, now + 10),
   };
 }
 

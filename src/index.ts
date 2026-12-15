@@ -18,6 +18,14 @@ export {
   nip44Decrypt,
 } from './crypto.js';
 export * from './pairing.js';
+export {
+  generateRecoveryCode,
+  parseRecoveryCode,
+  formatRecoveryCode,
+  createRecoveryCommitment,
+  RECOVERY_CODE_BYTES,
+  RECOVERY_CODE_BITS,
+} from './recovery.js';
 export * from './approval.js';
 export * from './replay.js';
 export * from './params.js';

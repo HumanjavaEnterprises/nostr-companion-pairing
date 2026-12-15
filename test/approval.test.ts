@@ -60,7 +60,7 @@ describe('approval round trip', () => {
     const { req, paired } = setup();
     expect(req.event.content).not.toContain('alice');
     expect(req.event.content).not.toContain('example.com');
-    expect(req.event.tags).toEqual([[...PROTO_TAG], ['p', paired.record.approverPubkeys[0]]]);
+    expect(req.event.tags).toEqual([[...PROTO_TAG], ['p', paired.record.approverPubkey]]);
   });
 });
 
@@ -121,8 +121,8 @@ describe('wrong device / wrong approver', () => {
   it('approver rejects requests from a non-paired device key', () => {
     const { a, paired } = setup();
     const intruder = generateSecretKey();
-    const content = nip44Encrypt('{}', getConversationKey(intruder, paired.record.approverPubkeys[0]));
-    const ev = signEvent({ kind: KINDS.APPROVAL_REQUEST, created_at: NOW, tags: [[...PROTO_TAG], ['p', paired.record.approverPubkeys[0]]], content }, intruder);
+    const content = nip44Encrypt('{}', getConversationKey(intruder, paired.record.approverPubkey));
+    const ev = signEvent({ kind: KINDS.APPROVAL_REQUEST, created_at: NOW, tags: [[...PROTO_TAG], ['p', paired.record.approverPubkey]], content }, intruder);
     expectCode(() => openApprovalRequest({ paired, approverSecretKey: a.approver, event: ev, replay: createReplayState(), now: NOW }), 'WRONG_SENDER');
   });
 
@@ -163,7 +163,7 @@ describe('tampering and request-hash binding', () => {
 
   it('a forged response with a correct shape but a different hash is refused', () => {
     const { a, paired, req } = setup();
-    const body = { v: 2, type: 'approval-response', pairingId: paired.record.pairingId, requestId: req.request.id, requestHash: '00'.repeat(32), decision: 'approve', respondedAt: NOW + 1 };
+    const body = { v: 3, type: 'approval-response', pairingId: paired.record.pairingId, requestId: req.request.id, requestHash: '00'.repeat(32), decision: 'approve', respondedAt: NOW + 1 };
     const ck = getConversationKey(a.approver, paired.record.devicePubkey);
     const ev = signEvent({ kind: KINDS.APPROVAL_RESPONSE, created_at: NOW + 1, tags: [[...PROTO_TAG], ['p', paired.record.devicePubkey]], content: nip44Encrypt(canonicalJson(body), ck) }, a.approver);
     expectCode(() => verifyApprovalResponse({ paired, deviceSecretKey: a.device, request: req.request, event: ev, replay: createReplayState(), now: NOW + 2 }), 'REQUEST_MISMATCH');
@@ -180,8 +180,8 @@ describe('tampering and request-hash binding', () => {
 
 describe('malformed input', () => {
   function sendRaw(a: ReturnType<typeof setup>['a'], paired: ReturnType<typeof setup>['paired'], body: unknown) {
-    const ck = getConversationKey(a.device, paired.record.approverPubkeys[0]);
-    const ev = signEvent({ kind: KINDS.APPROVAL_REQUEST, created_at: NOW, tags: [[...PROTO_TAG], ['p', paired.record.approverPubkeys[0]]], content: nip44Encrypt(typeof body === 'string' ? body : JSON.stringify(body), ck) }, a.device);
+    const ck = getConversationKey(a.device, paired.record.approverPubkey);
+    const ev = signEvent({ kind: KINDS.APPROVAL_REQUEST, created_at: NOW, tags: [[...PROTO_TAG], ['p', paired.record.approverPubkey]], content: nip44Encrypt(typeof body === 'string' ? body : JSON.stringify(body), ck) }, a.device);
     return () => openApprovalRequest({ paired, approverSecretKey: a.approver, event: ev, replay: createReplayState(), now: NOW });
   }
 
@@ -198,7 +198,7 @@ describe('malformed input', () => {
     expectCode(sendRaw(a, paired, { ...req.request, summary: 'pay ‮evil' }), 'MALFORMED');
     expectCode(sendRaw(a, paired, { ...req.request, expiresAt: req.request.createdAt }), 'MALFORMED');
     expectCode(sendRaw(a, paired, { ...req.request, createdAt: 1.5 }), 'MALFORMED');
-    expectCode(sendRaw(a, paired, { ...req.request, v: 3 }), 'MALFORMED');
+    expectCode(sendRaw(a, paired, { ...req.request, v: 2 }), 'MALFORMED');
   });
 
   it('rejects events with duplicate or missing p tags', () => {
@@ -218,5 +218,22 @@ describe('wake payload', () => {
   it('carries no request content', () => {
     const w = createWakePayload();
     expect(JSON.parse(w).type).toBe('wake');
+  });
+});
+
+describe('single approver', () => {
+  it('createApprovalRequest returns one event, addressed to the approver', () => {
+    const { paired, req } = setup();
+    expect(Object.keys(req).sort()).toEqual(['event', 'request', 'requestHash']);
+    expect(req.event.tags).toContainEqual(['p', paired.record.approverPubkey]);
+  });
+
+  it('a response signed by any other key is WRONG_SENDER', () => {
+    const { a, paired, req } = setup();
+    for (const k of [generateSecretKey(), a.identity, a.device]) {
+      const body = { v: 3, type: 'approval-response', pairingId: paired.record.pairingId, requestId: req.request.id, requestHash: req.requestHash, decision: 'approve', respondedAt: NOW + 1 };
+      const ev = signEvent({ kind: KINDS.APPROVAL_RESPONSE, created_at: NOW + 1, tags: [[...PROTO_TAG], ['p', paired.record.devicePubkey]], content: nip44Encrypt(canonicalJson(body), getConversationKey(k, getPublicKey(a.device) === getPublicKey(k) ? paired.record.approverPubkey : paired.record.devicePubkey)) }, k);
+      expectCode(() => verifyApprovalResponse({ paired, deviceSecretKey: a.device, request: req.request, event: ev, replay: createReplayState(), now: NOW + 2 }), 'WRONG_SENDER');
+    }
   });
 });

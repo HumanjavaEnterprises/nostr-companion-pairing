@@ -1,7 +1,7 @@
 /**
  * Pairing: offer URI, approver response, short authentication string (SAS),
- * identity-bound pairing record, approver membership, and authorised
- * re-pair / unpair / recovery.
+ * identity-bound pairing record with one approver, and authorised
+ * re-pair / unpair / recovery (with an optional recovery code).
  */
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import {
@@ -30,10 +30,16 @@ import {
 } from './encoding.js';
 import { fail } from './errors.js';
 import { recordOnce } from './replay.js';
+import {
+  createRecoveryCommitment,
+  generateRecoveryCode,
+  parseRecoveryCode,
+  signRecoveryProof,
+  verifyRecoveryProof,
+} from './recovery.js';
 import { checkKindAndProto, protoTag, singleTag } from './tags.js';
 import {
   KINDS,
-  MAX_APPROVERS,
   PROTOCOL_ID,
   PROTOCOL_VERSION,
   URI_SCHEME,
@@ -44,6 +50,9 @@ import {
   type PairingRecord,
   type PairingTransition,
   type PendingPairing,
+  type RecoveryCode,
+  type RecoveryDelays,
+  type RecoveryMode,
   type ReplayState,
   type TransitionAction,
 } from './types.js';
@@ -54,10 +63,23 @@ export const DEFAULT_OFFER_TTL = 300;
 export const MAX_OFFER_TTL = 900;
 /** How long an approver-signed transition authorisation stays usable, seconds. */
 export const TRANSITION_TTL = 600;
-/** Default delay before an identity-only recovery may be applied (72 hours). */
-export const RECOVERY_DELAY = 72 * 3600;
-/** Minimum delay for an identity-only recovery (24 hours). */
-export const MIN_RECOVERY_DELAY = 24 * 3600;
+/**
+ * Default recovery delays, seconds: identity key plus code 24h, identity key
+ * only 72h, escalated identity-only recovery 30 days.
+ */
+export const DEFAULT_RECOVERY_DELAYS: Readonly<RecoveryDelays> = Object.freeze({
+  withCode: 24 * 3600,
+  identityOnly: 72 * 3600,
+  escalated: 30 * 24 * 3600,
+});
+/** Minimum configurable delay for the code path (1 hour). */
+export const MIN_CODE_DELAY = 3600;
+/** Minimum configurable delay for the identity-only path (24 hours). */
+export const MIN_IDENTITY_DELAY = 24 * 3600;
+/** Maximum for any recovery delay (90 days). */
+export const MAX_RECOVERY_DELAY = 90 * 24 * 3600;
+/** Approver cancels per pairing after which an identity-only recovery escalates. */
+export const MAX_CANCELS_PER_EPOCH = 2;
 /** A recovery must be applied within this window after notBefore (7 days). */
 export const RECOVERY_WINDOW = 7 * 24 * 3600;
 
@@ -278,10 +300,13 @@ export interface CreateRecordOptions {
   /** For an authorised change: the pairing being replaced. */
   previous?: PairingRecord;
   /**
-   * "replace" (default): the new approver becomes the only approver.
-   * "add_approver": the new approver is appended to `previous.approverPubkeys`; the device must not change.
+   * Bytes of a recovery code from generateRecoveryCode(). The record stores only
+   * a salted commitment. Null or omitted: no code, and the code recovery path is
+   * unavailable for this pairing.
    */
-  mode?: 'replace' | 'add_approver';
+  recoveryCode?: Uint8Array | null;
+  /** Override some delays. Unset ones come from `previous`, else DEFAULT_RECOVERY_DELAYS. */
+  recoveryDelays?: Partial<RecoveryDelays>;
   now?: number;
 }
 
@@ -289,75 +314,77 @@ export function createPairingRecord(opts: CreateRecordOptions): PairingRecord {
   if (opts.sasConfirmed !== true) fail('SAS_NOT_CONFIRMED', 'the short authentication string was not confirmed');
   const p = opts.pending;
   const prev = opts.previous;
-  const mode = opts.mode ?? 'replace';
-  if (mode !== 'replace' && mode !== 'add_approver') fail('MALFORMED', 'unknown mode');
   if (prev && prev.identityPubkey !== p.offer.identityPubkey) fail('PAIRING_MISMATCH', 'previous pairing is for another identity');
-  let approverPubkeys = [p.approverPubkey];
-  if (mode === 'add_approver') {
-    if (!prev) fail('MALFORMED', 'add_approver needs the previous record');
-    if (prev.devicePubkey !== p.offer.devicePubkey) fail('PAIRING_MISMATCH', 'add_approver must keep the device key');
-    if (prev.approverPubkeys.includes(p.approverPubkey)) fail('MALFORMED', 'approver already enrolled');
-    if (prev.approverPubkeys.length >= MAX_APPROVERS) fail('MALFORMED', `at most ${MAX_APPROVERS} approvers`);
-    approverPubkeys = [...prev.approverPubkeys, p.approverPubkey];
-  }
+  const recoveryDelays: RecoveryDelays = { ...(prev ? prev.recoveryDelays : DEFAULT_RECOVERY_DELAYS), ...(opts.recoveryDelays ?? {}) };
   return validatePairingRecord({
     v: PROTOCOL_VERSION,
     pairingId: p.transcriptHash,
     identityPubkey: p.offer.identityPubkey,
     devicePubkey: p.offer.devicePubkey,
-    approverPubkeys,
+    approverPubkey: p.approverPubkey,
     relays: [...p.offer.relays],
     label: p.label,
     createdAt: opts.now ?? nowSec(),
     epoch: prev ? prev.epoch + 1 : 0,
     prevPairingId: prev ? prev.pairingId : null,
+    recoveryDelays,
+    recoveryCode: opts.recoveryCode == null ? null : createRecoveryCommitment(opts.recoveryCode),
   });
 }
 
-export interface RemoveApproverOptions {
-  previous: PairingRecord;
-  approverPubkey: string;
-  now?: number;
+/**
+ * Convenience: generate a recovery code and create the record in one call.
+ * Show `recoveryCode` to the user once; never store or send it.
+ */
+export function createPairingRecordWithRecoveryCode(opts: Omit<CreateRecordOptions, 'recoveryCode'>): {
+  record: PairingRecord;
+  recoveryCode: RecoveryCode;
+} {
+  const { code, bytes } = generateRecoveryCode();
+  try {
+    return { record: createPairingRecord({ ...opts, recoveryCode: bytes }), recoveryCode: code };
+  } finally {
+    bytes.fill(0);
+  }
 }
 
-/** Next record with one approver removed (no SAS needed: no new key enters). */
-export function createRecordWithoutApprover(opts: RemoveApproverOptions): PairingRecord {
-  const prev = validatePairingRecord(opts.previous);
-  if (!prev.approverPubkeys.includes(opts.approverPubkey)) fail('MALFORMED', 'approver is not enrolled');
-  const approverPubkeys = prev.approverPubkeys.filter((k) => k !== opts.approverPubkey);
-  if (approverPubkeys.length === 0) fail('MALFORMED', 'cannot remove the last approver; use revoke');
-  const createdAt = opts.now ?? nowSec();
-  const pairingId = sha256Hex(
-    canonicalJson({ domain: `${DOMAIN}/membership`, prevPairingId: prev.pairingId, approverPubkeys, createdAt }),
-  );
-  return validatePairingRecord({
-    ...prev,
-    approverPubkeys,
-    pairingId,
-    createdAt,
-    epoch: prev.epoch + 1,
-    prevPairingId: prev.pairingId,
-  });
+function validateDelays(v: unknown): RecoveryDelays {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) fail('MALFORMED', 'recoveryDelays must be an object');
+  const d = v as Record<string, unknown>;
+  assertExactKeys(d, ['withCode', 'identityOnly', 'escalated']);
+  assertInt(d.withCode, 'recoveryDelays.withCode', MIN_CODE_DELAY, MAX_RECOVERY_DELAY);
+  const io = assertInt(d.identityOnly, 'recoveryDelays.identityOnly', MIN_IDENTITY_DELAY, MAX_RECOVERY_DELAY);
+  assertInt(d.escalated, 'recoveryDelays.escalated', io, MAX_RECOVERY_DELAY);
+  return d as unknown as RecoveryDelays;
 }
 
 export function validatePairingRecord(r: unknown): PairingRecord {
   if (r === null || typeof r !== 'object' || Array.isArray(r)) fail('MALFORMED', 'record must be an object');
   const o = r as Record<string, unknown>;
-  assertExactKeys(o, ['v', 'pairingId', 'identityPubkey', 'devicePubkey', 'approverPubkeys', 'relays', 'label', 'createdAt', 'epoch', 'prevPairingId']);
+  assertExactKeys(o, [
+    'v', 'pairingId', 'identityPubkey', 'devicePubkey', 'approverPubkey', 'relays', 'label',
+    'createdAt', 'epoch', 'prevPairingId', 'recoveryDelays', 'recoveryCode',
+  ]);
   if (o.v !== PROTOCOL_VERSION) fail('MALFORMED', 'unsupported record version');
   assertHex64(o.pairingId, 'pairingId');
   assertHex64(o.identityPubkey, 'identityPubkey');
   assertHex64(o.devicePubkey, 'devicePubkey');
-  const ap = o.approverPubkeys;
-  if (!Array.isArray(ap) || ap.length < 1 || ap.length > MAX_APPROVERS) fail('MALFORMED', `approverPubkeys must hold 1..${MAX_APPROVERS} keys`);
-  for (const k of ap) assertHex64(k, 'approverPubkey');
-  if (new Set([o.identityPubkey, o.devicePubkey, ...ap]).size !== ap.length + 2) fail('MALFORMED', 'keys must be distinct');
+  assertHex64(o.approverPubkey, 'approverPubkey');
+  if (new Set([o.identityPubkey, o.devicePubkey, o.approverPubkey]).size !== 3) fail('MALFORMED', 'keys must be distinct');
   assertRelays(o.relays);
   assertString(o.label, 'label', LABEL_MAX);
   assertInt(o.createdAt, 'createdAt');
   const epoch = assertInt(o.epoch, 'epoch', 0, 1_000_000);
   if (epoch === 0 ? o.prevPairingId !== null : !isHex64(o.prevPairingId)) {
     fail('MALFORMED', 'prevPairingId must be null at epoch 0 and a pairing id otherwise');
+  }
+  validateDelays(o.recoveryDelays);
+  if (o.recoveryCode !== null) {
+    const c = o.recoveryCode;
+    if (c === null || typeof c !== 'object' || Array.isArray(c)) fail('MALFORMED', 'recoveryCode must be an object or null');
+    assertExactKeys(c as Record<string, unknown>, ['commitment', 'salt']);
+    assertHex64((c as Record<string, unknown>).commitment, 'recoveryCode.commitment');
+    assertHex64((c as Record<string, unknown>).salt, 'recoveryCode.salt');
   }
   return o as unknown as PairingRecord;
 }
@@ -380,10 +407,10 @@ export function signBindingAsIdentity(record: PairingRecord, identitySecretKey: 
   return bindingEvent(record, identitySecretKey, now);
 }
 
-/** Phone side: an enrolled approver key countersigns the record. Inner event: send it sealed. */
+/** Phone side: the approver key countersigns the record. Inner event: send it sealed. */
 export function signBindingAsApprover(record: PairingRecord, approverSecretKey: Uint8Array, now: number = nowSec()): NostrEvent {
   validatePairingRecord(record);
-  if (!record.approverPubkeys.includes(getPublicKey(approverSecretKey))) fail('WRONG_SENDER', 'not an approver key of this record');
+  if (getPublicKey(approverSecretKey) !== record.approverPubkey) fail('WRONG_SENDER', 'not the approver key of this record');
   return bindingEvent(record, approverSecretKey, now);
 }
 
@@ -395,22 +422,27 @@ function checkBinding(ev: unknown, record: PairingRecord, signer: string): void 
   if (singleTag(e, 'pairing') !== record.pairingId) fail('PAIRING_MISMATCH', 'binding tag mismatch');
 }
 
-/** Verify a full paired state: record shape, the identity signature and one signature per approver. */
+/** Verify a full paired state: record shape, the identity signature and the approver signature. */
 export function verifyPairedState(state: PairedState): PairedState {
   if (state === null || typeof state !== 'object') fail('MALFORMED', 'paired state must be an object');
   const record = validatePairingRecord(state.record);
   checkBinding(state.identityBinding, record, record.identityPubkey);
-  if (!Array.isArray(state.approverBindings) || state.approverBindings.length !== record.approverPubkeys.length) {
-    fail('MALFORMED', 'need exactly one approver binding per approver');
-  }
-  record.approverPubkeys.forEach((k, i) => checkBinding(state.approverBindings[i], record, k));
+  checkBinding(state.approverBinding, record, record.approverPubkey);
   return state;
 }
 
 // ---------------------------------------------------------------- transitions
 
-const NEEDS_NEXT: ReadonlySet<TransitionAction> = new Set(['replace', 'add_approver', 'revoke_approver', 'recover']);
-const ACTIONS: ReadonlySet<string> = new Set(['revoke', 'replace', 'add_approver', 'revoke_approver', 'recover', 'cancel_recovery']);
+const NEEDS_NEXT: ReadonlySet<TransitionAction> = new Set(['replace', 'recover']);
+const ACTIONS: ReadonlySet<string> = new Set(['revoke', 'replace', 'recover', 'cancel_recovery']);
+const MODES: ReadonlySet<string> = new Set(['code', 'identity', 'escalated']);
+const TRANSITION_KEYS = ['v', 'type', 'action', 'pairingId', 'nextPairingId', 'createdAt', 'notBefore', 'recoveryId', 'mode', 'recoveryProof', 'cancellations'];
+
+function delayFor(rec: PairingRecord, mode: RecoveryMode): number {
+  if (mode === 'code') return rec.recoveryDelays.withCode;
+  if (mode === 'identity') return rec.recoveryDelays.identityOnly;
+  return rec.recoveryDelays.escalated;
+}
 
 function transitionEvent(rec: PairingRecord, t: PairingTransition, sk: Uint8Array): NostrEvent {
   return signEvent(
@@ -422,20 +454,20 @@ function transitionEvent(rec: PairingRecord, t: PairingTransition, sk: Uint8Arra
 export interface AuthoriseTransitionOptions {
   current: PairedState;
   approverSecretKey: Uint8Array;
-  /** Any action except "recover" (which is signed by the identity key, see authoriseRecovery). */
+  /** revoke, replace or cancel_recovery. "recover" is signed by the identity key, see authoriseRecovery. */
   action: Exclude<TransitionAction, 'recover'>;
-  /** Required for replace, add_approver and revoke_approver: the pairing id of the next record. */
+  /** Required for replace: the pairing id of the next record. */
   nextPairingId?: string;
-  /** Required for cancel_recovery: the event id of the recover transition. */
+  /** Required for cancel_recovery: the event id of an identity-mode recover transition. */
   recoveryId?: string;
   now?: number;
 }
 
-/** Phone side: an ENROLLED approver authorises a change. Inner event: send it sealed. */
+/** Phone side: the approver authorises a change. Inner event: send it sealed. */
 export function authoriseTransition(opts: AuthoriseTransitionOptions): NostrEvent {
   const now = opts.now ?? nowSec();
   const rec = verifyPairedState(opts.current).record;
-  if (!rec.approverPubkeys.includes(getPublicKey(opts.approverSecretKey))) fail('WRONG_SENDER', 'only an enrolled approver can authorise');
+  if (getPublicKey(opts.approverSecretKey) !== rec.approverPubkey) fail('WRONG_SENDER', 'only the approver can authorise');
   const action = opts.action;
   if (!ACTIONS.has(action) || (action as string) === 'recover') fail('MALFORMED', 'unknown action');
   const next = NEEDS_NEXT.has(action) ? assertHex64(opts.nextPairingId, 'nextPairingId') : null;
@@ -451,6 +483,9 @@ export function authoriseTransition(opts: AuthoriseTransitionOptions): NostrEven
     createdAt: now,
     notBefore: null,
     recoveryId,
+    mode: null,
+    recoveryProof: null,
+    cancellations: null,
   };
   return transitionEvent(rec, t, opts.approverSecretKey);
 }
@@ -460,47 +495,79 @@ export interface AuthoriseRecoveryOptions {
   identitySecretKey: Uint8Array;
   /** Pairing id of the replacement (typically a new phone paired with SAS). */
   nextPairingId: string;
-  /** Seconds until the recovery may be applied. Default RECOVERY_DELAY, minimum MIN_RECOVERY_DELAY. */
-  delaySeconds?: number;
+  /**
+   * "code": identity key plus recovery code; cannot be cancelled.
+   * "identity": identity key only; the approver may cancel.
+   * "escalated": identity key only, carrying MAX_CANCELS_PER_EPOCH approver cancels; cannot be cancelled.
+   */
+  mode: RecoveryMode;
+  /** mode "code": the code as typed by the user, or its bytes. Never sent: only a proof is. */
+  recoveryCode?: string | Uint8Array;
+  /** mode "escalated": the approver-signed cancel_recovery events for this pairing. */
+  cancellations?: unknown[];
   now?: number;
 }
 
 /**
- * Lost-phone path: the identity key alone schedules a replacement that takes
- * effect only after a delay. Any enrolled approver can cancel it before then.
+ * Lost-phone path: the identity key schedules a replacement that takes effect
+ * after the delay the record fixes for `mode`. Only an identity-mode recovery
+ * can be cancelled by the approver.
  */
 export function authoriseRecovery(opts: AuthoriseRecoveryOptions): NostrEvent {
   const now = opts.now ?? nowSec();
   const rec = verifyPairedState(opts.current).record;
   if (getPublicKey(opts.identitySecretKey) !== rec.identityPubkey) fail('WRONG_SENDER', 'only the identity key can start recovery');
-  const delay = assertInt(opts.delaySeconds ?? RECOVERY_DELAY, 'delaySeconds', MIN_RECOVERY_DELAY, 30 * 24 * 3600);
+  const mode = opts.mode;
+  if (typeof mode !== 'string' || !MODES.has(mode)) fail('MALFORMED', 'mode must be code, identity or escalated');
+  const nextPairingId = assertHex64(opts.nextPairingId, 'nextPairingId');
+  const notBefore = now + delayFor(rec, mode);
+  let recoveryProof: string | null = null;
+  let cancellations: NostrEvent[] | null = null;
+  if (mode === 'code') {
+    if (rec.recoveryCode === null) fail('RECOVERY_UNAVAILABLE', 'this pairing has no recovery code');
+    const input = opts.recoveryCode;
+    if (input === undefined) fail('MALFORMED', 'mode "code" needs recoveryCode');
+    const bytes = typeof input === 'string' ? parseRecoveryCode(input) : input;
+    recoveryProof = signRecoveryProof(bytes, rec.recoveryCode, {
+      pairingId: rec.pairingId,
+      nextPairingId,
+      createdAt: now,
+      notBefore,
+      identityPubkey: rec.identityPubkey,
+    });
+    if (typeof input === 'string') bytes.fill(0);
+  } else if (opts.recoveryCode !== undefined) {
+    fail('MALFORMED', `mode "${mode}" takes no recoveryCode`);
+  }
+  if (mode === 'escalated') {
+    cancellations = checkEscalation(rec, opts.cancellations, now);
+  } else if (opts.cancellations !== undefined) {
+    fail('MALFORMED', `mode "${mode}" takes no cancellations`);
+  }
   const t: PairingTransition = {
     v: PROTOCOL_VERSION,
     type: 'pairing-transition',
     action: 'recover',
     pairingId: rec.pairingId,
-    nextPairingId: assertHex64(opts.nextPairingId, 'nextPairingId'),
+    nextPairingId,
     createdAt: now,
-    notBefore: now + delay,
+    notBefore,
     recoveryId: null,
+    mode,
+    recoveryProof,
+    cancellations,
   };
   return transitionEvent(rec, t, opts.identitySecretKey);
 }
 
-function verifyTransitionEvent(current: PairedState, authorisation: unknown, now: number): { t: PairingTransition; event: NostrEvent } {
-  const rec = verifyPairedState(current).record;
-  const e = verifyEvent(authorisation);
+/** Parse transition content and check fields common to every action. Does not check the signer. */
+function parseTransition(rec: PairingRecord, e: NostrEvent): PairingTransition {
   checkKindAndProto(e, KINDS.PAIR_TRANSITION, 'pairing transition');
   const c = parseJsonObject(e.content);
-  assertExactKeys(c, ['v', 'type', 'action', 'pairingId', 'nextPairingId', 'createdAt', 'notBefore', 'recoveryId']);
+  assertExactKeys(c, TRANSITION_KEYS);
   if (c.v !== PROTOCOL_VERSION || c.type !== 'pairing-transition') fail('MALFORMED', 'unexpected content type');
   if (typeof c.action !== 'string' || !ACTIONS.has(c.action)) fail('MALFORMED', 'unknown action');
   const action = c.action as TransitionAction;
-  if (action === 'recover') {
-    if (e.pubkey !== rec.identityPubkey) fail('UNAUTHORISED_TRANSITION', 'recovery not signed by the identity key');
-  } else if (!rec.approverPubkeys.includes(e.pubkey)) {
-    fail('UNAUTHORISED_TRANSITION', 'transition not signed by an enrolled approver');
-  }
   if (c.pairingId !== rec.pairingId || singleTag(e, 'pairing') !== rec.pairingId) {
     fail('UNAUTHORISED_TRANSITION', 'transition is for a different pairing');
   }
@@ -510,17 +577,82 @@ function verifyTransitionEvent(current: PairedState, authorisation: unknown, now
   else if (c.recoveryId !== null) fail('MALFORMED', `${action} must have null recoveryId`);
   const createdAt = assertInt(c.createdAt, 'createdAt');
   if (createdAt !== e.created_at) fail('MALFORMED', 'created_at mismatch');
-  if (createdAt > now + MAX_CLOCK_SKEW) fail('NOT_YET_VALID', 'transition from the future');
   if (action === 'recover') {
-    const nb = assertInt(c.notBefore, 'notBefore');
-    if (nb - createdAt < MIN_RECOVERY_DELAY) fail('MALFORMED', 'recovery delay too short');
-    if (now > nb + RECOVERY_WINDOW) fail('EXPIRED', 'recovery window passed');
-  } else {
-    if (c.notBefore !== null) fail('MALFORMED', `${action} must have null notBefore`);
-    // A cancellation stays valid for as long as the recovery it cancels.
-    if (action !== 'cancel_recovery' && now > createdAt + TRANSITION_TTL) fail('EXPIRED', 'transition authorisation expired');
+    if (typeof c.mode !== 'string' || !MODES.has(c.mode)) fail('MALFORMED', 'recover needs a mode');
+    assertInt(c.notBefore, 'notBefore');
+    if (c.mode !== 'code' && c.recoveryProof !== null) fail('MALFORMED', 'only mode "code" carries a recoveryProof');
+    if (c.mode !== 'escalated' && c.cancellations !== null) fail('MALFORMED', 'only mode "escalated" carries cancellations');
+  } else if (c.notBefore !== null || c.mode !== null || c.recoveryProof !== null || c.cancellations !== null) {
+    fail('MALFORMED', `${action} must have null notBefore, mode, recoveryProof and cancellations`);
   }
-  return { t: c as unknown as PairingTransition, event: e };
+  return c as unknown as PairingTransition;
+}
+
+/** A cancel_recovery signed by this record's approver, for this pairing. */
+function verifyCancelEvent(rec: PairingRecord, ev: unknown): { t: PairingTransition; event: NostrEvent } {
+  const e = verifyEvent(ev);
+  const t = parseTransition(rec, e);
+  if (t.action !== 'cancel_recovery') fail('UNAUTHORISED_TRANSITION', 'not a cancel_recovery');
+  if (e.pubkey !== rec.approverPubkey) fail('UNAUTHORISED_TRANSITION', 'cancel not signed by the approver');
+  return { t, event: e };
+}
+
+/**
+ * The escalation proof: exactly MAX_CANCELS_PER_EPOCH approver-signed cancels
+ * for this pairing, naming distinct recoveries, all created before `before`.
+ * Only the approver can sign a cancel, so a cancel is taken at face value.
+ */
+function checkEscalation(rec: PairingRecord, cancels: unknown, before: number): NostrEvent[] {
+  if (!Array.isArray(cancels) || cancels.length !== MAX_CANCELS_PER_EPOCH) {
+    fail('UNAUTHORISED_TRANSITION', `an escalated recovery needs exactly ${MAX_CANCELS_PER_EPOCH} approver cancels`);
+  }
+  const ids = new Set<string>();
+  const out: NostrEvent[] = [];
+  for (const c of cancels) {
+    const { t, event } = verifyCancelEvent(rec, c);
+    if (t.createdAt >= before) fail('UNAUTHORISED_TRANSITION', 'cancel created after the escalated recovery');
+    ids.add(t.recoveryId as string);
+    out.push(event);
+  }
+  if (ids.size !== out.length) fail('UNAUTHORISED_TRANSITION', 'cancels must name distinct recoveries');
+  return out;
+}
+
+function verifyTransitionEvent(current: PairedState, authorisation: unknown, now: number): { t: PairingTransition; event: NostrEvent } {
+  const rec = verifyPairedState(current).record;
+  const e = verifyEvent(authorisation);
+  const t = parseTransition(rec, e);
+  if (t.action === 'recover') {
+    if (e.pubkey !== rec.identityPubkey) fail('UNAUTHORISED_TRANSITION', 'recovery not signed by the identity key');
+  } else if (e.pubkey !== rec.approverPubkey) {
+    fail('UNAUTHORISED_TRANSITION', 'transition not signed by the approver');
+  }
+  if (t.createdAt > now + MAX_CLOCK_SKEW) fail('NOT_YET_VALID', 'transition from the future');
+  if (t.action === 'recover') {
+    const mode = t.mode as RecoveryMode;
+    const nb = t.notBefore as number;
+    const delay = nb - t.createdAt;
+    if (delay < delayFor(rec, mode)) fail('UNAUTHORISED_TRANSITION', 'recovery delay shorter than the record allows');
+    if (delay > MAX_RECOVERY_DELAY) fail('MALFORMED', 'recovery delay too long');
+    if (mode === 'code') {
+      if (rec.recoveryCode === null) fail('RECOVERY_UNAVAILABLE', 'this pairing has no recovery code');
+      const ok = verifyRecoveryProof(t.recoveryProof, rec.recoveryCode, {
+        pairingId: rec.pairingId,
+        nextPairingId: t.nextPairingId as string,
+        createdAt: t.createdAt,
+        notBefore: nb,
+        identityPubkey: rec.identityPubkey,
+      });
+      if (!ok) fail('UNAUTHORISED_TRANSITION', 'recovery proof does not open the recovery code commitment');
+    } else if (mode === 'escalated') {
+      checkEscalation(rec, t.cancellations, t.createdAt);
+    }
+    if (now > nb + RECOVERY_WINDOW) fail('EXPIRED', 'recovery window passed');
+  } else if (t.action !== 'cancel_recovery' && now > t.createdAt + TRANSITION_TTL) {
+    // A cancellation stays valid for as long as the recovery it cancels.
+    fail('EXPIRED', 'transition authorisation expired');
+  }
+  return { t, event: e };
 }
 
 /** Verify a transition authorisation (inner event) against the current pairing. */
@@ -531,18 +663,18 @@ export function verifyTransition(current: PairedState, authorisation: unknown, n
 export interface AcceptNewPairingOptions {
   /** Latest epoch anchor (see openEpochAnchor). Authoritative only when `current` is null or names the same pairing. */
   anchor?: EpochAnchor | null;
-  /** cancel_recovery transitions seen so far. Invalid ones are ignored. */
+  /**
+   * cancel_recovery transitions seen so far. Invalid ones are ignored. Only an
+   * identity-mode recover can be cancelled: for "code" and "escalated" these
+   * are ignored.
+   */
   cancellations?: unknown[];
   /**
    * Required to apply a `recover`: the local time this device first saw and
-   * verified the recover event. The delay is counted from here, because the
-   * identity key chooses `createdAt` and could backdate it.
+   * verified the recover event. Persist it before acting. The delay is counted
+   * from here, because the identity key chooses `createdAt` and could backdate it.
    */
   recoverySeenAt?: number;
-}
-
-function sameSet(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((x) => b.includes(x));
 }
 
 /**
@@ -552,8 +684,8 @@ function sameSet(a: string[], b: string[]): boolean {
  *   any other anchor is ignored, since the identity key alone can mint one.
  * - Restoring the exact active pairing is always allowed.
  * - Nothing active: epoch 0, or (after an anchored revoke) a chain from the revoked pairing.
- * - Otherwise a transition from an enrolled approver (or a matured identity
- *   recovery) naming the candidate is required, and the candidate must chain.
+ * - Otherwise a `replace` from the approver, or a matured `recover` from the
+ *   identity key, naming the candidate is required, and the candidate must chain.
  */
 export function acceptNewPairing(
   current: PairedState | null,
@@ -602,39 +734,33 @@ export function acceptNewPairing(
   if (next.prevPairingId !== cur.pairingId || next.epoch !== cur.epoch + 1) {
     fail('UNAUTHORISED_TRANSITION', 'replacement does not chain from the current pairing');
   }
-  if (t.action === 'add_approver') {
-    const added = next.approverPubkeys.filter((k) => !cur.approverPubkeys.includes(k));
-    if (next.devicePubkey !== cur.devicePubkey || added.length !== 1 || !sameSet(next.approverPubkeys.filter((k) => k !== added[0]), cur.approverPubkeys)) {
-      fail('UNAUTHORISED_TRANSITION', 'add_approver must add exactly one approver and keep the rest');
-    }
-  } else if (t.action === 'revoke_approver') {
-    const removed = cur.approverPubkeys.filter((k) => !next.approverPubkeys.includes(k));
-    if (next.devicePubkey !== cur.devicePubkey || removed.length !== 1 || !sameSet(next.approverPubkeys, cur.approverPubkeys.filter((k) => k !== removed[0]))) {
-      fail('UNAUTHORISED_TRANSITION', 'revoke_approver must remove exactly one approver and keep the rest');
-    }
-  } else if (t.action === 'recover') {
-    if (now < (t.notBefore as number)) fail('NOT_YET_VALID', 'recovery delay has not passed');
+  if (t.action === 'recover') {
+    const nb = t.notBefore as number;
+    if (now < nb) fail('NOT_YET_VALID', 'recovery delay has not passed');
     const seenAt = options.recoverySeenAt;
     if (seenAt === undefined) fail('MALFORMED', 'recover needs recoverySeenAt');
     assertInt(seenAt, 'recoverySeenAt');
     if (seenAt < t.createdAt - MAX_CLOCK_SKEW) fail('MALFORMED', 'recoverySeenAt before the recovery was created');
-    if (now < seenAt + ((t.notBefore as number) - t.createdAt)) fail('NOT_YET_VALID', 'recovery delay has not passed since it was first seen');
-    for (const c of options.cancellations ?? []) {
-      let ct: PairingTransition;
-      try {
-        ct = verifyTransitionEvent(effective, c, now).t;
-      } catch {
-        continue;
-      }
-      if (ct.action === 'cancel_recovery' && ct.recoveryId === event.id && ct.createdAt < (t.notBefore as number)) {
-        fail('UNAUTHORISED_TRANSITION', 'recovery was cancelled by an approver');
+    if (now < seenAt) fail('NOT_YET_VALID', 'clock is earlier than when the recovery was first seen');
+    if (now < seenAt + (nb - t.createdAt)) fail('NOT_YET_VALID', 'recovery delay has not passed since it was first seen');
+    if (t.mode === 'identity') {
+      for (const c of options.cancellations ?? []) {
+        let ct: PairingTransition;
+        try {
+          ct = verifyCancelEvent(cur, c).t;
+        } catch {
+          continue;
+        }
+        if (ct.recoveryId === event.id && ct.createdAt < nb) {
+          fail('UNAUTHORISED_TRANSITION', 'recovery was cancelled by the approver');
+        }
       }
     }
   }
   return candidate;
 }
 
-/** Unpair. Returns null (no active pairing) only with a valid "revoke" from an enrolled approver. */
+/** Unpair. Returns null (no active pairing) only with a valid "revoke" from the approver. */
 export function applyRevocation(current: PairedState, authorisation: unknown, now: number = nowSec()): null {
   const t = verifyTransition(current, authorisation, now);
   if (t.action !== 'revoke') fail('UNAUTHORISED_TRANSITION', 'authorisation is not a revoke');

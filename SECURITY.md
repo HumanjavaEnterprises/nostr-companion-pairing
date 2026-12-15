@@ -7,7 +7,7 @@ in a public issue.
 
 ## Status
 
-This is a DRAFT protocol (protocol version 2, package 0.2.0, unreleased). It has not been independently audited. The cryptography is
+This is a DRAFT protocol (protocol version 3, package 0.3.0, unreleased). It has not been independently audited. The cryptography is
 delegated to the audited `@noble/curves`, `@noble/hashes` and `@noble/ciphers` packages (pinned exact
 versions). NIP-44 v2 is checked against the published spec vector.
 
@@ -25,11 +25,14 @@ versions). NIP-44 v2 is checked against the published spec vector.
 | Relay or attacker replays a request or an approval | Replay ledger on both sides, keyed by request id, kept until expiry plus tolerance. |
 | Old approval reused for a new action | Response is bound to the exact `requestHash`, including method, origin, summary and `paramsHash`. |
 | Late approval | `approve` after `expiresAt` is refused on both sides. |
-| Another device or approver injects events | Author and `p` tag must match the pairing record. |
-| Extension silently re-pairs to skip the approver | Every change needs a signed transition from an enrolled approver, and records chain by epoch and `prevPairingId`. |
+| Another device or phone injects events | Author and `p` tag must match the pairing record. |
+| Extension silently re-pairs to skip the approver | Every change needs a signed transition from the approver, and records chain by epoch and `prevPairingId`. |
 | Extension wipes its state to restart at epoch 0 | The identity-signed epoch anchor (kind 34260) records the latest pairing; with it present, epoch 0 is rejected and a revoked pairing must be chained from. An anchor never overrides verified local state, because the identity key alone can mint one. |
 | Identity key holder backdates a `recover` to skip the delay | The delay is also counted from the local time the device first saw the `recover` (`recoverySeenAt`). |
-| Lost phone | A second enrolled approver can revoke the lost one immediately. With no approver left, the identity key can schedule a `recover` that applies only after a delay (default 72 h, minimum 24 h), which any enrolled approver can cancel. |
+| Lost phone | Three paths. Identity key plus recovery code: unpair after 24 h (configurable, minimum 1 h) with no cancel. Identity key only: 72 h, and the approver may cancel up to 2 times per pairing, after which an identity-only recovery runs on a 30-day delay that cannot be cancelled. Old phone still present: `replace`, immediate. |
+| A stolen phone blocks recovery forever | The cancel cap is bounded: after 2 cancels the escalated recovery embeds both approver-signed cancels and cannot be cancelled. The proof is data inside the event, so no verifier keeps a counter. |
+| A recovery code leaks from the wire | The code is never sent. A recovery carries only a signature by a code-derived key, bound to one transition (`pairingId`, `nextPairingId`, `createdAt`, `notBefore`, identity). |
+| Precomputing codes across pairings | Per-pairing 32-byte salt and 130 bits of entropy. A fast HKDF is enough for a random look-up secret of this size (NIST SP 800-63B), so no slow KDF is used. |
 | Tampered events or records | NIP-01 id and Schnorr signature checks; bindings must cover the canonical record exactly. |
 | Malformed or hostile input | Strict field sets, lengths, formats, no control or bidi override characters in human-readable text. |
 
@@ -39,8 +42,8 @@ versions). NIP-44 v2 is checked against the published spec vector.
   with the identity key directly without asking anyone. The approver protects honest-but-pressured code
   paths and gives the user a second screen; it is not a hardware boundary for the identity key.
 - **The recovery path is an identity-key power.** Whoever holds the identity key can start a `recover`.
-  The delay and cancel exist so the user notices; they only help if an approver is online during the
-  delay and the cancel reaches the verifying device. A malicious extension already holds the identity key
+  The delays and the cancel exist so the user notices; they only help if the approver is online during
+  the delay and the cancel reaches the verifying device. A malicious extension already holds the identity key
   (see above).
 - **Anchor availability.** The epoch anchor only helps if the caller publishes it after each change and
   fetches it before accepting a pairing. A wipe combined with relays that withhold the anchor falls back to
@@ -63,13 +66,22 @@ versions). NIP-44 v2 is checked against the published spec vector.
 - Use `computeParamsHash` on the device and `verifyRequestParams` on the approver, over the exact
   parameters the device will act on.
 - Publish a fresh epoch anchor after every pairing change, and pass the latest one to `acceptNewPairing`.
-- Pass every `cancel_recovery` seen to `acceptNewPairing` before applying a recovery.
+- Show the recovery code once at pairing. Never store it and never send it.
+- Persist `recoverySeenAt` before acting on a `recover`.
+- Pass every identity-mode `cancel_recovery` seen to `acceptNewPairing` before applying a recovery.
+- Show "Recovery was cancelled from your phone" (or equivalent) on every cancel.
+- Republish the epoch anchor after every change.
 
 ## Residual risks found in review
 
-- **Stolen phone can block recovery.** An enrolled approver can cancel every `recover`, so a thief holding
-  the only approver keeps the user out until a second approver exists. Enrolling a second approver is the
-  mitigation; the trade-off (cancel power versus lockout) is an open design decision.
+Accepted trade-offs:
+
+- **Identity key plus 2 cancels reaches an uncancellable unpair in 30 days.** Someone holding only the
+  identity key can start two identity-mode recoveries; once the owner cancels both, the escalated path
+  runs. The owner's defence in that window is `replace` or `revoke`, which move the epoch and void it.
+- **Identity key plus recovery code unpairs in 24 h with no cancel.** The code is as sensitive as the
+  phone. Store it offline.
+- **Single approver.** Losing both the phone and the code leaves only the 72 h or 30-day path.
 - **After a wipe the anchor is trusted.** With no local state, an anchor minted by someone holding the
   identity key is accepted. That attacker can already sign as the user, so this adds no new power over the
   identity, but it does bypass the approver gate for this extension.

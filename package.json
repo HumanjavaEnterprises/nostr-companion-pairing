@@ -1,24 +1,28 @@
 {
   "name": "nostr-companion-pairing",
-  "version": "0.2.0",
-  "description": "Pair a Nostr signer in a browser extension with a phone approver app over Nostr relays. Pairing with a short authentication string, identity-bound pairing records, authorised re-pairing and unpairing, and a signed approve/deny protocol with replay and expiry protection. Pure functions, no network I/O. ESM + CommonJS + browser bundle.",
+  "version": "0.3.0",
+  "description": "Pair a Nostr signer in a browser extension with a phone approver app over Nostr relays. Pairing with a short authentication string, identity-bound pairing records with a single approver, lost-phone recovery with an optional recovery code, and a signed approve/deny protocol with replay and expiry protection. Pure functions, no network I/O. ESM + CommonJS + browser bundle.",
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "browser": "./dist/browser/nostr-companion-pairing.min.js",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "workerd": "./dist/index.js",
-      "worker": "./dist/index.js",
-      "browser": "./dist/browser/nostr-companion-pairing.min.js",
-      "import": "./dist/index.js",
-      "require": "./dist/cjs/index.js"
-    }
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./browser": "./dist/browser/nostr-companion-pairing.min.js",
+    "./package.json": "./package.json"
   },
-  "engines": {
-    "node": ">=22.12"
-  },
+  "unpkg": "./dist/browser/nostr-companion-pairing.min.js",
+  "jsdelivr": "./dist/browser/nostr-companion-pairing.min.js",
+  "sideEffects": false,
   "scripts": {
     "build": "npm run build:node && npm run build:browser",
     "build:node": "tsc && tsc -p tsconfig.cjs.json && node scripts/fixup-cjs.mjs",
@@ -30,7 +34,12 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "prepare": "npm run build",
-    "prepublishOnly": "npm test && npm run lint"
+    "prepublishOnly": "npm run build && npm test && npm run lint && npm run check:pkg",
+    "check:pkg": "publint && attw --pack . --exclude-entrypoints ./browser && npm pack --dry-run",
+    "preversion": "npm run lint",
+    "version": "npm run format && git add -A src",
+    "docs": "typedoc --out docs src/index.ts",
+    "docs:serve": "npx serve docs"
   },
   "repository": {
     "type": "git",
@@ -45,9 +54,7 @@
     "browser-extension",
     "signer",
     "short-authentication-string",
-    "typescript",
-    "esm",
-    "commonjs"
+    "typescript"
   ],
   "author": "vveerrgg",
   "license": "MIT",
@@ -61,6 +68,7 @@
     "@noble/hashes": "2.5.0"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.6",
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.20.1",
     "@typescript-eslint/eslint-plugin": "^8.65.0",
@@ -69,17 +77,25 @@
     "esbuild": "^0.28.1",
     "eslint": "^10.7.0",
     "prettier": "^3.9.6",
+    "publint": "^0.3.25",
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.12.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.10"
   },
   "files": [
     "dist",
+    "!dist/**/*.map",
     "README.md",
     "SPEC.md",
     "SECURITY.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }

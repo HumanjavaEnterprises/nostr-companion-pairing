@@ -17,7 +17,10 @@ export type PairingErrorCode =
   | 'PAIRING_MISMATCH'
   | 'REQUEST_MISMATCH'
   | 'UNAUTHORISED_TRANSITION'
-  | 'SAS_NOT_CONFIRMED';
+  | 'SAS_NOT_CONFIRMED'
+  | 'RECOVERY_CODE_CHECKSUM'
+  | 'RECOVERY_CODE_MISMATCH'
+  | 'RECOVERY_UNAVAILABLE';
 
 export class PairingError extends Error {
   readonly code: PairingErrorCode;

@@ -1,7 +1,10 @@
 # nostr-companion-pairing protocol
 
-Status: **DRAFT, protocol version 2.** Event kinds below are provisional and may change before a stable
+Status: **DRAFT, protocol version 3.** Event kinds below are provisional and may change before a stable
 release. Nothing here is a ratified NIP.
+
+History: version 1 used kinds 24250 to 24254. Versions 2 and 3 use 24260 to 24266. Version 3 has one
+approver per pairing and adds the recovery code (3.6, 4.1). It is not wire compatible with version 2.
 
 ## 1. Roles and keys
 
@@ -9,7 +12,7 @@ release. Nothing here is a ratified NIP.
 | --- | --- | --- |
 | Identity | The user's Nostr key (`npub`) | The signer (browser extension) |
 | Device | A dedicated keypair for this pairing | The browser extension |
-| Approver | A dedicated keypair per phone (1 to 3 per pairing) | The phone app(s) |
+| Approver | One dedicated keypair per pairing | The phone approver app |
 
 All keys MUST be distinct. Device and approver keys are not the identity key and should never sign
 anything other than the events in this document.
@@ -22,15 +25,16 @@ addressable kind for the epoch anchor.
 | Kind | Name | Author | Content | Sent |
 | --- | --- | --- | --- | --- |
 | 24260 | Pair response | Approver | NIP-44 v2 to device | Directly |
-| 24261 | Pairing binding | Identity, and each approver | Canonical JSON pairing record | Only inside 24265 |
-| 24262 | Approval request | Device | NIP-44 v2 to one approver | Directly |
+| 24261 | Pairing binding | Identity, and the approver | Canonical JSON pairing record | Only inside 24265 |
+| 24262 | Approval request | Device | NIP-44 v2 to the approver | Directly |
 | 24263 | Approval response | Approver | NIP-44 v2 to device | Directly |
 | 24264 | Pairing transition | Approver, or identity for `recover` | Canonical JSON transition | Only inside 24265 |
 | 24265 | Sealed pairing event | Device or approver | NIP-44 v2 of a signed 24261 or 24264 | Directly |
 | 24266 | Reserved | | | Not emitted |
 | 34260 | Epoch anchor | Identity | NIP-44 v2 to the identity's own key | Addressable, `d` = `nostr-companion-pairing` |
 
-Version 1 used 24250 to 24254, which overlap another project's kinds. Version 2 moves to 24260 to 24266.
+Version 1 used 24250 to 24254, which overlap another project's kinds. Version 2 moved to 24260 to 24266
+and version 3 keeps them; only the protocol tag changes.
 At the time of writing these kinds did not appear in the registry of kinds or the NIPs README. The block
 is not registered upstream.
 
@@ -39,7 +43,7 @@ is not registered upstream.
 Every event in this protocol, inner or outer, carries exactly one tag:
 
 ```
-["proto", "nostr-companion-pairing", "2"]
+["proto", "nostr-companion-pairing", "3"]
 ```
 
 Verifiers check the kind, then the protocol tag, before decrypting or parsing content. A missing,
@@ -58,23 +62,23 @@ Canonical JSON: object keys sorted lexicographically, no whitespace, no `undefin
 The browser generates a device keypair and shows:
 
 ```
-nostr+companionpair:<devicePubkey>?v=2&id=<identityPubkey>&relay=<wss url>[&relay=...]&secret=<64 hex>&exp=<unix>
+nostr+companionpair:<devicePubkey>?v=3&id=<identityPubkey>&relay=<wss url>[&relay=...]&secret=<64 hex>&exp=<unix>
 ```
 
 - `secret` is 32 random bytes, single use. The offer is sensitive while it is valid.
 - `exp` is at most 900 seconds ahead (default 300).
 - Parsers MUST reject unknown parameters, repeated single-valued parameters, uppercase hex, non-`ws(s)`
-  relays, and expired offers. A `v` other than 2 fails with `WRONG_PROTOCOL`.
+  relays, and expired offers. A `v` other than 3 fails with `WRONG_PROTOCOL`.
 
 ### 3.2 Response (phone)
 
 The phone generates an approver keypair and a 32-byte `approverNonce`, then sends kind 24260 to the device:
 
 ```json
-{ "v":2, "type":"pair-response", "identityPubkey", "devicePubkey", "approverNonce", "label", "proof", "respondedAt" }
+{ "v":3, "type":"pair-response", "identityPubkey", "devicePubkey", "approverNonce", "label", "proof", "respondedAt" }
 ```
 
-`proof = HMAC-SHA256(secret, "nostr-companion-pairing/v2/pair-response|" + identity + "|" + device + "|" + approver + "|" + approverNonce)`.
+`proof = HMAC-SHA256(secret, "nostr-companion-pairing/v3/pair-response|" + identity + "|" + device + "|" + approver + "|" + approverNonce)`.
 
 The device verifies the signature, kind, protocol tag, `p` tag, decryption, exact field set, offer match,
 expiry and the proof (constant-time compare).
@@ -87,9 +91,9 @@ bad encryption) do not consume the offer.
 ### 3.3 Short authentication string
 
 ```
-transcript = sha256(canonicalJson({ domain:"nostr-companion-pairing/v2/transcript",
+transcript = sha256(canonicalJson({ domain:"nostr-companion-pairing/v3/transcript",
   identityPubkey, devicePubkey, approverPubkey, relays, secret, expiresAt, approverNonce, label }))
-sas = (uint32_be(sha256("nostr-companion-pairing/v2/sas:" + hex(transcript))[0..4]) mod 1000000), 6 digits
+sas = (uint32_be(sha256("nostr-companion-pairing/v3/sas:" + hex(transcript))[0..4]) mod 1000000), 6 digits
 pairingId = hex(transcript)
 ```
 
@@ -107,18 +111,27 @@ succeeding with probability 1 in 10^6, and a failed guess is visible to the user
 ### 3.4 Pairing record and bindings
 
 ```json
-{ "v":2, "pairingId", "identityPubkey", "devicePubkey", "approverPubkeys":[1..3 keys], "relays", "label",
-  "createdAt", "epoch", "prevPairingId" }
+{ "v":3, "pairingId", "identityPubkey", "devicePubkey", "approverPubkey", "relays", "label",
+  "createdAt", "epoch", "prevPairingId",
+  "recoveryDelays": { "withCode", "identityOnly", "escalated" },
+  "recoveryCode": { "commitment", "salt" } | null }
 ```
+
+- `recoveryDelays` (seconds) is always present. Defaults: `withCode` 86400 (24 h), `identityOnly`
+  259200 (72 h), `escalated` 2592000 (30 days). Bounds: `withCode >= 3600`, `identityOnly >= 86400`,
+  `escalated >= identityOnly`, each at most 90 days. The delays are fixed by the identity-signed record,
+  so the party starting a recovery cannot choose them.
+- `recoveryCode` is null when no code was set up at pairing. Otherwise it holds the commitment and salt
+  of 3.6, both 64 lowercase hex. Exact keys everywhere.
 
 The record is signed as kind 24261 with content = canonical JSON of the record and tags `proto` and
 `pairing`:
 
-1. by the **identity** key (the user's npub vouches for these approvers), and
-2. by **each approver** key, in the order of `approverPubkeys`.
+1. by the **identity** key (the user's npub vouches for this approver), then
+2. by the **approver** key.
 
-A paired state is the record, the identity binding and the approver bindings. Verifiers check every
-signature, author and that each content equals the canonical record byte for byte.
+A paired state is the record, the identity binding and the approver binding. Verifiers check both
+signatures, authors and that each content equals the canonical record byte for byte.
 
 ### 3.5 Sealed transport
 
@@ -137,42 +150,99 @@ kind and timing. Identity key, label, relays, pairing id and epoch stay inside. 
 seal without a gift-wrap random key: the kinds are ephemeral and the `p` tag reveals the counterparty in
 either case.
 
+### 3.6 Recovery code
+
+An optional, high-entropy secret shown to the user once at pairing, for the lost-phone case.
+
+- **Body:** 17 random bytes with the top 6 bits cleared (130 bits), written as 26 Crockford Base32
+  characters (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`), most significant first.
+- **Checksum:** the first 20 bits of `sha256(utf8("nostr-companion-pairing/v3/recovery-code") || body)`,
+  as 4 more characters.
+- **Display:** the 30 characters as 6 groups of 5 joined by `-`.
+- **Parsing:** remove spaces and hyphens, uppercase, read `I` and `L` as `1` and `O` as `0`. Any other
+  character outside the alphabet (including `U`) or a length other than 30 fails with `MALFORMED`. A
+  checksum mismatch fails with `RECOVERY_CODE_CHECKSUM`, before any key derivation.
+- **Commitment:** `salt` is 32 random bytes per pairing.
+  `recoveryKey = HKDF-SHA256(ikm = body, salt = salt, info = "nostr-companion-pairing/v3/recovery-key", L = 32)`.
+  If that is not a valid secp256k1 secret key (probability about 2^-128), retry with one counter byte
+  (1, 2, ...) appended to `info`. `commitment` is the x-only public key of `recoveryKey`.
+- **Proof:** the code is never transmitted. A `recover` with `mode: "code"` carries
+  `recoveryProof`, a BIP-340 signature by `recoveryKey` over
+  `sha256(canonicalJson({ domain:"nostr-companion-pairing/v3/recovery-proof", pairingId, nextPairingId,
+  createdAt, notBefore, identityPubkey }))`. It is bound to that one transition and cannot be moved to
+  another `nextPairingId`, timing or pairing.
+
+130 bits with a per-pairing salt make precomputation across pairings pointless, so a fast KDF is enough
+(this follows the look-up secret guidance of NIST SP 800-63B; no slow password hash is needed).
+
+The caller shows the code once and never stores or sends it. Using the code does not consume it, but a
+successful recovery creates a new pairing, which gets a new code. A pairing created without a code has no
+code path.
+
 ## 4. Changes to a pairing
 
 Every change produces a new record with `prevPairingId = current.pairingId`, `epoch = current.epoch + 1`
 and the same identity. Transitions are kind 24264:
 
 ```json
-{ "v":2, "type":"pairing-transition", "action", "pairingId", "nextPairingId", "createdAt", "notBefore", "recoveryId" }
+{ "v":3, "type":"pairing-transition", "action", "pairingId", "nextPairingId", "createdAt", "notBefore",
+  "recoveryId", "mode", "recoveryProof", "cancellations" }
 ```
 
 | Action | Signed by | `nextPairingId` | Extra rule |
 | --- | --- | --- | --- |
-| `revoke` | any enrolled approver | null | The pairing ends. |
-| `replace` | any enrolled approver | required | Any new approver set (new phone via SAS). |
-| `add_approver` | any enrolled approver | required | Same device; exactly one approver appended (via SAS); at most 3. |
-| `revoke_approver` | any enrolled approver | required | Same device; exactly one approver removed; at least 1 remains. |
-| `recover` | identity key | required | `notBefore >= createdAt + 86400`; default delay 72 h. |
-| `cancel_recovery` | any enrolled approver | null | `recoveryId` = event id of the `recover` being cancelled. |
+| `revoke` | approver | null | The pairing ends. |
+| `replace` | approver | required | New phone via SAS. Applies immediately. |
+| `recover` | identity key | required | `mode` is `code`, `identity` or `escalated`; `notBefore - createdAt >= recoveryDelays[mode]` (`code` uses `withCode`). |
+| `cancel_recovery` | approver | null | `recoveryId` = event id of the `recover` being cancelled. Only affects `mode: "identity"`. |
 
-`notBefore` is a number only for `recover`; `recoveryId` is a hex id only for `cancel_recovery`; both are
-null otherwise.
+Fields that do not apply to an action MUST be null: `notBefore` and `mode` are set only for `recover`,
+`recoveryProof` only for `recover` with `mode: "code"` (128 hex), `cancellations` only for `recover` with
+`mode: "escalated"`, and `recoveryId` only for `cancel_recovery`.
 
-- Approver-signed authorisations other than `cancel_recovery` are valid for 600 seconds after
-  `createdAt` (with 120 seconds of clock tolerance).
-- A `recover` may be applied from `notBefore` until `notBefore + 7 days`. It is void if any approver
-  enrolled in the current record has signed a valid `cancel_recovery` naming it with
-  `createdAt < notBefore`. A cancellation from a key that is not enrolled is ignored.
-- The identity key chooses `createdAt`, so the verifier MUST also count the delay from the local time it
-  first saw and verified the `recover` (`recoverySeenAt`): it applies only when `now >= notBefore` and
-  `now >= recoverySeenAt + (notBefore - createdAt)`. A backdated `recover` therefore cannot skip the delay.
-- A record that drops an approver without a SAS (`revoke_approver`) gets
-  `pairingId = sha256(canonicalJson({ domain:"nostr-companion-pairing/v2/membership", prevPairingId, approverPubkeys, createdAt }))`.
+- `revoke` and `replace` are valid for 600 seconds after `createdAt` (with 120 seconds of clock
+  tolerance). A `cancel_recovery` has no lifetime of its own: it stays valid as long as the recovery it
+  cancels.
+- A new pairing while one is active is refused without a matching authorisation. With nothing active and
+  no anchor, a first pairing MUST be epoch 0. Typically the device asks for the authorisation through the
+  approval protocol (method `pairing.replace` and so on), and the phone emits the transition event when
+  the user approves.
+- The epoch is the `pairingId`. `replace` and `revoke` move to a new pairing (or none), which voids every
+  pending `recover` against the old one, including an escalated one.
 
-A new pairing while one is active is refused without a matching authorisation. With nothing active and no
-anchor, a first pairing MUST be epoch 0. Typically the device asks for the authorisation through the
-approval protocol (method `pairing.replace`, `pairing.add_approver` and so on), and the phone emits the
-transition event when the user approves.
+### 4.1 Recovery paths
+
+1. **Identity key plus recovery code** (`mode: "code"`). Applies `withCode` (default 24 h) after it is
+   first seen. The record must carry a code (`RECOVERY_UNAVAILABLE` otherwise) and `recoveryProof` must
+   verify against `recoveryCode.commitment`. The approver CANNOT cancel it.
+2. **Identity key only** (`mode: "identity"`). Applies `identityOnly` (default 72 h) after it is first
+   seen. It is void if the approver of the current record has signed a valid `cancel_recovery` naming it
+   with `createdAt < notBefore`.
+   - **Escalation** (`mode: "escalated"`). Once the approver has cancelled 2 identity-mode recoveries in
+     this pairing, the identity key may sign a recovery that embeds those 2 `cancel_recovery` events in
+     `cancellations`. It applies after `escalated` (default 30 days) and cannot be cancelled. The verifier
+     checks that there are exactly 2, each a valid `cancel_recovery` signed by the approver of this record,
+     for this `pairingId`, naming distinct `recoveryId`s, with `createdAt` strictly before the escalated
+     recovery's `createdAt`.
+   - The cap is counted by distinct `recoveryId` within one `pairingId`, and is proven by data inside the
+     event, so no verifier needs a local counter. A third identity-mode recovery is still allowed and
+     cancellable, but escalation makes it pointless.
+   - Cancels are taken at face value: the verifier does not check that each `recoveryId` names a real
+     identity-mode recovery. Only the approver can sign a cancel, so the only party that could inflate the
+     count is the approver itself, which can always cancel anyway. Embedding the cancelled recoveries as
+     well would make the event larger and adds no protection.
+3. **Replace with the old phone present** (`replace`). Approver-authorised and immediate, with SAS for the
+   new phone and a new recovery code.
+
+### 4.2 Timing
+
+- The identity key chooses `createdAt`, so the verifier MUST count the delay from the local time it first
+  saw and verified the `recover` (`recoverySeenAt`, persisted before acting). It applies only when
+  `now >= notBefore` and `now >= recoverySeenAt + (notBefore - createdAt)`. A backdated `recover`
+  therefore cannot skip the delay. `recoverySeenAt` earlier than `createdAt - 120` is `MALFORMED`.
+- If the local clock is earlier than `recoverySeenAt` (a clock rollback), the recovery fails with
+  `NOT_YET_VALID`.
+- A `recover` may be applied until `notBefore + 7 days`; after that it fails with `EXPIRED`.
 
 ## 5. Epoch anchor
 
@@ -181,7 +251,7 @@ To survive an extension wipe, the identity key keeps an addressable kind 34260 r
 key of the identity secret with its own public key):
 
 ```json
-{ "v":2, "status":"active"|"revoked", "paired":<PairedState> }
+{ "v":3, "status":"active"|"revoked", "paired":<PairedState> }
 ```
 
 Only the owner can read it. The caller republishes it after every change; the library does no I/O.
@@ -202,7 +272,7 @@ same pairing (for example to report it revoked), and any other anchor is ignored
 ### 6.1 Request (device to approver, kind 24262)
 
 ```json
-{ "v":2, "type":"approval-request", "id":<32 hex>, "pairingId", "method", "origin", "summary",
+{ "v":3, "type":"approval-request", "id":<32 hex>, "pairingId", "method", "origin", "summary",
   "paramsHash"?, "createdAt", "expiresAt", "nonce":<32 hex> }
 ```
 
@@ -211,9 +281,9 @@ same pairing (for example to report it revoked), and any other anchor is ignored
 - `paramsHash`: required for the methods in 6.3, optional otherwise.
 - Lifetime: `0 < expiresAt - createdAt <= 600` (default 120).
 - `requestHash = sha256(canonicalJson(request))`.
-- The device sends the same request to each enrolled approver, one event per approver.
+- The device sends the request to the approver, one event per request.
 
-The approver checks: kind and protocol tag, author is the paired device, `p` is itself and it is enrolled,
+The approver checks: kind and protocol tag, author is the paired device, `p` is itself and it is the approver of the pairing,
 decryption, exact field set, `pairingId`, not from the future (120 s tolerance), not expired, and that `id`
 has not been seen (replay ledger kept until `expiresAt + 120`). Before offering "approve" it recomputes
 `paramsHash` from the parameters it displays (`REQUEST_MISMATCH` otherwise).
@@ -221,12 +291,12 @@ has not been seen (replay ledger kept until `expiresAt + 120`). Before offering 
 ### 6.2 Response (approver to device, kind 24263)
 
 ```json
-{ "v":2, "type":"approval-response", "pairingId", "requestId", "requestHash", "decision":"approve"|"deny", "respondedAt" }
+{ "v":3, "type":"approval-response", "pairingId", "requestId", "requestHash", "decision":"approve"|"deny", "respondedAt" }
 ```
 
-The device checks: kind and protocol tag, author is an enrolled approver, `p` is itself, decryption,
+The device checks: kind and protocol tag, author is the approver, `p` is itself, decryption,
 exact field set, `pairingId`, `requestId` and `requestHash` equal to the pending request, and that this
-request has not already been answered (first answer from any approver wins). An `approve` is honoured
+request has not already been answered (one answer per request). An `approve` is honoured
 only if both `respondedAt` and the local clock are at or before `expiresAt`. A late `deny` is still
 honoured.
 
@@ -250,7 +320,7 @@ Methods not listed have no rule: the caller supplies `paramsHash` itself, or omi
 ## 7. Wake payload
 
 Push notifications are out of scope. A push MAY carry only the fixed 256-byte string
-`{"type":"wake","v":2,"p":"000...0"}` (padding to exactly 256 bytes). It never carries a request hash, kind,
+`{"type":"wake","v":3,"p":"000...0"}` (padding to exactly 256 bytes). It never carries a request hash, kind,
 pairing id, method, origin or key. The app then fetches from its relays.
 
 Guidance, not enforced: add random delay (jitter) before sending a wake, consider occasional cover wakes,
@@ -260,10 +330,15 @@ and use high push priority only for approval prompts.
 
 Every rejection throws `PairingError` with a typed `code`: `MALFORMED`, `BAD_SIGNATURE`, `WRONG_KIND`,
 `WRONG_PROTOCOL`, `WRONG_SENDER`, `WRONG_RECIPIENT`, `DECRYPT_FAILED`, `EXPIRED`, `NOT_YET_VALID`, `REPLAY`,
-`SECRET_MISMATCH`, `PAIRING_MISMATCH`, `REQUEST_MISMATCH`, `UNAUTHORISED_TRANSITION`, `SAS_NOT_CONFIRMED`.
+`SECRET_MISMATCH`, `PAIRING_MISMATCH`, `REQUEST_MISMATCH`, `UNAUTHORISED_TRANSITION`, `SAS_NOT_CONFIRMED`,
+`RECOVERY_CODE_CHECKSUM` (a typo in an entered code), `RECOVERY_CODE_MISMATCH` (a code that parses but
+does not open the commitment) and `RECOVERY_UNAVAILABLE` (a code recovery for a record with no code).
 `try*` wrappers and `toResult` return `{ ok: true, value } | { ok: false, code, reason }` instead.
 
 ## 9. Versioning
 
-`v` is 2 everywhere and the protocol tag carries `"2"`. Any field set not exactly matching this document
-is rejected. Version 1 events are not accepted.
+`v` is 3 everywhere and the protocol tag carries `"3"`. Any field set not exactly matching this document
+is rejected. Version 1 and version 2 events fail with `WRONG_PROTOCOL`.
+
+The paramsHash domain stays `nostr-companion-pairing/params/v1` on purpose: the paramsHash rules did not
+change between versions, so the same parameters hash the same way.

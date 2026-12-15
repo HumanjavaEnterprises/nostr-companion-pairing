@@ -5,9 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+Versions before the first npm release were never published; the version number tracks the wire format.
 
-## [0.2.0] - unreleased
+## [0.3.0] - Unreleased
+
+Protocol version 3. Not wire compatible with 0.2.0.
+
+### Breaking
+
+- One approver per pairing: `PairingRecord.approverPubkey` and `PairedState.approverBinding` replace the
+  arrays. `MAX_APPROVERS`, the `add_approver` and `revoke_approver` actions, `createRecordWithoutApprover`
+  and the `mode` option of `createPairingRecord` are removed.
+- `createApprovalRequest` returns a single `event` (no `events` array).
+- Records add `recoveryDelays` and `recoveryCode`. Transitions add `mode`, `recoveryProof` and
+  `cancellations`.
+- `authoriseRecovery` takes a `mode` (`code`, `identity` or `escalated`); `delaySeconds` is removed (delays
+  come from the record). `RECOVERY_DELAY` and `MIN_RECOVERY_DELAY` are replaced by
+  `DEFAULT_RECOVERY_DELAYS`, `MIN_CODE_DELAY`, `MIN_IDENTITY_DELAY` and `MAX_RECOVERY_DELAY`.
+- `cancel_recovery` only affects identity-mode recoveries.
+- All domain strings use `/v3/`, the protocol tag is `"3"`, offer URIs use `v=3`, the wake payload has `v: 3`.
+
+### Added
+
+- Recovery code: `generateRecoveryCode`, `parseRecoveryCode`, `formatRecoveryCode`,
+  `createRecoveryCommitment`, `createPairingRecordWithRecoveryCode`. 130 bits, Crockford Base32 with a
+  checksum; the record stores only a salted commitment and the code is never sent.
+- Three recovery paths: identity key plus code (24 h, no cancel), identity key only (72 h, cancellable),
+  escalated identity-only (30 days, no cancel) after 2 approver cancels per pairing.
+- Error codes `RECOVERY_CODE_CHECKSUM`, `RECOVERY_CODE_MISMATCH` and `RECOVERY_UNAVAILABLE`.
+- `tryParseRecoveryCode` and `tryAuthoriseRecovery`.
+- `acceptNewPairing` rejects a recover when the clock is earlier than `recoverySeenAt`.
+- `check:pkg` script (publint, are-the-types-wrong, `npm pack --dry-run`) run before publishing; typedoc
+  `docs` script.
+
+### Changed
+
+- Exports map: `import` and `require` conditions each with their own types, a `./browser` subpath for the
+  IIFE bundle, and no `browser` condition (it pointed bundlers at a file with no exports). `main` points at
+  the CommonJS build.
+- Sourcemaps are no longer built or shipped. `CHANGELOG.md` is included in the package. README usage is
+  executed by the test suite. Static badges removed from the README.
+
+## [0.2.0] - Unreleased
 
 Protocol version 2. Not wire compatible with 0.1.0.
 

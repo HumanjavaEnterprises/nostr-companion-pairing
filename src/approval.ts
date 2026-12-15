@@ -74,15 +74,11 @@ export interface CreateApprovalRequestOptions {
   now?: number;
 }
 
-/**
- * Device side: build an approval request and one encrypted event per enrolled
- * approver (`events`, same order as approverPubkeys). `event` is the first.
- */
+/** Device side: build an approval request and the event, encrypted to the approver. */
 export function createApprovalRequest(opts: CreateApprovalRequestOptions): {
   request: ApprovalRequest;
   requestHash: string;
   event: NostrEvent;
-  events: NostrEvent[];
 } {
   const rec = verifyPairedState(opts.paired).record;
   if (getPublicKey(opts.deviceSecretKey) !== rec.devicePubkey) fail('WRONG_SENDER', 'not the paired device key');
@@ -109,18 +105,17 @@ export function createApprovalRequest(opts: CreateApprovalRequestOptions): {
     nonce: bytesToHex(randomBytes(16)),
   };
   validateApprovalRequest(request);
-  const events = rec.approverPubkeys.map((ap) =>
-    signEvent(
-      {
-        kind: KINDS.APPROVAL_REQUEST,
-        created_at: now,
-        tags: [protoTag(), ['p', ap]],
-        content: nip44Encrypt(canonicalJson(request), getConversationKey(opts.deviceSecretKey, ap)),
-      },
-      opts.deviceSecretKey,
-    ),
+  const ap = rec.approverPubkey;
+  const event = signEvent(
+    {
+      kind: KINDS.APPROVAL_REQUEST,
+      created_at: now,
+      tags: [protoTag(), ['p', ap]],
+      content: nip44Encrypt(canonicalJson(request), getConversationKey(opts.deviceSecretKey, ap)),
+    },
+    opts.deviceSecretKey,
   );
-  return { request, requestHash: hashApprovalRequest(request), event: events[0], events };
+  return { request, requestHash: hashApprovalRequest(request), event };
 }
 
 export interface OpenApprovalRequestOptions {
@@ -140,11 +135,11 @@ export function openApprovalRequest(opts: OpenApprovalRequestOptions): {
   const now = opts.now ?? nowSec();
   const rec = verifyPairedState(opts.paired).record;
   const me = getPublicKey(opts.approverSecretKey);
-  if (!rec.approverPubkeys.includes(me)) fail('WRONG_RECIPIENT', 'not an enrolled approver key');
+  if (me !== rec.approverPubkey) fail('WRONG_RECIPIENT', 'not the approver key of this pairing');
   const e = verifyEvent(opts.event);
   checkKindAndProto(e, KINDS.APPROVAL_REQUEST, 'approval request');
   if (e.pubkey !== rec.devicePubkey) fail('WRONG_SENDER', 'request is not from the paired device');
-  if (pTag(e) !== me) fail('WRONG_RECIPIENT', 'request addressed to another approver');
+  if (pTag(e) !== me) fail('WRONG_RECIPIENT', 'request addressed to another key');
   const request = validateApprovalRequest(
     parseJsonObject(nip44Decrypt(e.content, getConversationKey(opts.approverSecretKey, rec.devicePubkey))),
   );
@@ -167,7 +162,7 @@ export interface CreateApprovalResponseOptions {
 export function createApprovalResponse(opts: CreateApprovalResponseOptions): { response: ApprovalResponse; event: NostrEvent } {
   const now = opts.now ?? nowSec();
   const rec = verifyPairedState(opts.paired).record;
-  if (!rec.approverPubkeys.includes(getPublicKey(opts.approverSecretKey))) fail('WRONG_SENDER', 'not an enrolled approver key');
+  if (getPublicKey(opts.approverSecretKey) !== rec.approverPubkey) fail('WRONG_SENDER', 'not the approver key of this pairing');
   const request = validateApprovalRequest(opts.request);
   if (request.pairingId !== rec.pairingId) fail('PAIRING_MISMATCH', 'request is for another pairing');
   if (opts.decision !== 'approve' && opts.decision !== 'deny') fail('MALFORMED', 'decision must be approve or deny');
@@ -220,7 +215,7 @@ export function verifyApprovalResponse(opts: VerifyApprovalResponseOptions): {
   const request = validateApprovalRequest(opts.request);
   const e = verifyEvent(opts.event);
   checkKindAndProto(e, KINDS.APPROVAL_RESPONSE, 'approval response');
-  if (!rec.approverPubkeys.includes(e.pubkey)) fail('WRONG_SENDER', 'response is not from an enrolled approver');
+  if (e.pubkey !== rec.approverPubkey) fail('WRONG_SENDER', 'response is not from the approver');
   if (pTag(e) !== rec.devicePubkey) fail('WRONG_RECIPIENT', 'response addressed to another device');
   const c = parseJsonObject(nip44Decrypt(e.content, getConversationKey(opts.deviceSecretKey, e.pubkey)));
   assertExactKeys(c, ['v', 'type', 'pairingId', 'requestId', 'requestHash', 'decision', 'respondedAt']);
@@ -259,7 +254,7 @@ export const WAKE_PAYLOAD_BYTES = 256;
  * pairing ids or keys, and is the same 256 bytes every time.
  */
 export function createWakePayload(): string {
-  const head = '{"type":"wake","v":2,"p":"';
+  const head = '{"type":"wake","v":3,"p":"';
   const tail = '"}';
   return head + '0'.repeat(WAKE_PAYLOAD_BYTES - head.length - tail.length) + tail;
 }

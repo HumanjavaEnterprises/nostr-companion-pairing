@@ -45,7 +45,7 @@ describe('pairing offer URI', () => {
     expectCode(() => parsePairingUri(uri.replace('?', ''), T0), 'MALFORMED');
     expectCode(() => parsePairingUri(uri + '&extra=1', T0), 'MALFORMED');
     expectCode(() => parsePairingUri(uri + '&secret=' + offer.secret, T0), 'MALFORMED');
-    expectCode(() => parsePairingUri(uri.replace('v=2', 'v=3'), T0), 'WRONG_PROTOCOL');
+    expectCode(() => parsePairingUri(uri.replace('v=3', 'v=2'), T0), 'WRONG_PROTOCOL');
     expectCode(() => parsePairingUri(uri.replace(offer.secret, offer.secret.slice(2)), T0), 'MALFORMED');
     expectCode(() => parsePairingUri(uri.replace(offer.secret, offer.secret.toUpperCase()), T0), 'MALFORMED');
     expectCode(() => parsePairingUri(encodePairingUri({ ...offer, relays: ['http://x'] }), T0), 'MALFORMED');
@@ -142,8 +142,8 @@ describe('pairing record and bindings', () => {
     const s = pair(a);
     expectCode(() => signBindingAsIdentity(s.record, a.device), 'WRONG_SENDER');
     expectCode(() => signBindingAsApprover(s.record, a.identity), 'WRONG_SENDER');
-    expectCode(() => verifyPairedState({ ...s, identityBinding: s.approverBindings[0] }), 'WRONG_SENDER');
-    const tampered = { ...s.record, approverPubkeys: [getPublicKey(generateSecretKey())] };
+    expectCode(() => verifyPairedState({ ...s, identityBinding: s.approverBinding }), 'WRONG_SENDER');
+    const tampered = { ...s.record, approverPubkey: getPublicKey(generateSecretKey()) };
     expectCode(() => verifyPairedState({ ...s, record: tampered }), 'PAIRING_MISMATCH');
     const forged = signEvent({ kind: KINDS.PAIR_BINDING, created_at: T0, tags: [[...PROTO_TAG], ['pairing', s.record.pairingId]], content: canonicalJson(s.record) }, generateSecretKey());
     expectCode(() => verifyPairedState({ ...s, identityBinding: forged }), 'WRONG_SENDER');
@@ -177,7 +177,7 @@ describe('unpair and re-pair authorisation', () => {
     const current = pair(a);
     const next = pair({ ...a, approver: generateSecretKey() }, current.record);
     expectCode(() => authoriseTransition({ current, approverSecretKey: a.device, action: 'replace', nextPairingId: next.record.pairingId }), 'WRONG_SENDER');
-    const content = canonicalJson({ v: 2, type: 'pairing-transition', action: 'replace', pairingId: current.record.pairingId, nextPairingId: next.record.pairingId, createdAt: T0 + 20, notBefore: null, recoveryId: null });
+    const content = canonicalJson({ v: 3, type: 'pairing-transition', action: 'replace', pairingId: current.record.pairingId, nextPairingId: next.record.pairingId, createdAt: T0 + 20, notBefore: null, recoveryId: null, mode: null, recoveryProof: null, cancellations: null });
     const fake = signEvent({ kind: KINDS.PAIR_TRANSITION, created_at: T0 + 20, tags: [[...PROTO_TAG], ['pairing', current.record.pairingId]], content }, a.identity);
     expectCode(() => acceptNewPairing(current, next, fake, T0 + 30), 'UNAUTHORISED_TRANSITION');
   });

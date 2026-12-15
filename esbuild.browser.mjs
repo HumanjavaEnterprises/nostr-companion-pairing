@@ -4,7 +4,7 @@ const result = await build({
   entryPoints: ['src/browser.ts'],
   bundle: true,
   minify: true,
-  sourcemap: true,
+  sourcemap: false,
   format: 'iife',
   globalName: 'NostrCompanionPairing',
   outfile: 'dist/browser/nostr-companion-pairing.min.js',
