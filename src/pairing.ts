@@ -528,14 +528,18 @@ export function authoriseRecovery(opts: AuthoriseRecoveryOptions): NostrEvent {
     const input = opts.recoveryCode;
     if (input === undefined) fail('MALFORMED', 'mode "code" needs recoveryCode');
     const bytes = typeof input === 'string' ? parseRecoveryCode(input) : input;
-    recoveryProof = signRecoveryProof(bytes, rec.recoveryCode, {
-      pairingId: rec.pairingId,
-      nextPairingId,
-      createdAt: now,
-      notBefore,
-      identityPubkey: rec.identityPubkey,
-    });
-    if (typeof input === 'string') bytes.fill(0);
+    try {
+      recoveryProof = signRecoveryProof(bytes, rec.recoveryCode, {
+        pairingId: rec.pairingId,
+        nextPairingId,
+        createdAt: now,
+        notBefore,
+        identityPubkey: rec.identityPubkey,
+      });
+    } finally {
+      // Wipe the parsed copy even when the code does not match.
+      if (typeof input === 'string') bytes.fill(0);
+    }
   } else if (opts.recoveryCode !== undefined) {
     fail('MALFORMED', `mode "${mode}" takes no recoveryCode`);
   }
