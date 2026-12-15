@@ -1,6 +1,6 @@
 {
   "name": "nostr-companion-pairing",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Pair a Nostr signer in a browser extension with a phone approver app over Nostr relays. Pairing with a short authentication string, identity-bound pairing records with a single approver, lost-phone recovery with an optional recovery code, and a signed approve/deny protocol with replay and expiry protection. Pure functions, no network I/O. ESM + CommonJS + browser bundle.",
   "type": "module",
   "main": "./dist/cjs/index.js",
