@@ -9,7 +9,7 @@ Versions before the first npm release were never published; the version number t
 
 ## [0.3.0] - Unreleased
 
-- Minimum Node.js is now 24.24.0 (Node security release 2026-12-07); CI tests Node 24 and 26.
+- Minimum Node.js is now 24.24.0 (Node security release 2026-12-07).
 
 Protocol version 3. Not wire compatible with 0.2.0.
 
