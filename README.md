@@ -29,7 +29,7 @@ over Nostr relays, and acts only on a signed approval bound to that exact reques
 - **Pure functions.** No network I/O, no timers, no storage. You move events over your relays and persist
   the small state objects yourself.
 - Built on `@noble/curves`, `@noble/hashes` and `@noble/ciphers`. ESM, CommonJS and a browser bundle.
-  Node 22.12 or newer.
+  Node 24.24 or newer.
 
 ## Install
 
