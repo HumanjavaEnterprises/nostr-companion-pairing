@@ -50,7 +50,7 @@ Protocol version 3. Not wire compatible with 0.2.0.
 - Sourcemaps are no longer built or shipped. `CHANGELOG.md` is included in the package. README usage is
   executed by the test suite. Static badges removed from the README.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - not published
 
 Protocol version 2. Not wire compatible with 0.1.0.
 
