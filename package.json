@@ -1,0 +1,85 @@
+{
+  "name": "nostr-companion-pairing",
+  "version": "0.1.0",
+  "description": "Pair a Nostr signer in a browser extension with a phone approver app over Nostr relays. Pairing with a short authentication string, identity-bound pairing records, authorised re-pairing and unpairing, and a signed approve/deny protocol with replay and expiry protection. Pure functions, no network I/O. ESM + CommonJS + browser bundle.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "browser": "./dist/browser/nostr-companion-pairing.min.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "workerd": "./dist/index.js",
+      "worker": "./dist/index.js",
+      "browser": "./dist/browser/nostr-companion-pairing.min.js",
+      "import": "./dist/index.js",
+      "require": "./dist/cjs/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "npm run build:node && npm run build:browser",
+    "build:node": "tsc && tsc -p tsconfig.cjs.json && node scripts/fixup-cjs.mjs",
+    "build:browser": "node esbuild.browser.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm test && npm run lint"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HumanjavaEnterprises/nostr-companion-pairing.git"
+  },
+  "keywords": [
+    "nostr",
+    "nip-44",
+    "nip-46",
+    "pairing",
+    "approval",
+    "browser-extension",
+    "signer",
+    "short-authentication-string",
+    "typescript",
+    "esm",
+    "commonjs"
+  ],
+  "author": "vveerrgg",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/HumanjavaEnterprises/nostr-companion-pairing/issues"
+  },
+  "homepage": "https://github.com/HumanjavaEnterprises/nostr-companion-pairing#readme",
+  "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.3.0",
+    "@noble/hashes": "2.3.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.1",
+    "@typescript-eslint/eslint-plugin": "^8.65.0",
+    "@typescript-eslint/parser": "^8.65.0",
+    "@vitest/coverage-v8": "^4.1.10",
+    "esbuild": "^0.28.1",
+    "eslint": "^10.7.0",
+    "prettier": "^3.9.6",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "SPEC.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

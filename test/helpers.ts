@@ -1,0 +1,50 @@
+import {
+  acceptPairResponse,
+  createPairResponse,
+  createPairingOffer,
+  createPairingRecord,
+  generateSecretKey,
+  getPublicKey,
+  signBindingAsApprover,
+  signBindingAsIdentity,
+  PairingError,
+  type PairedState,
+  type PairingErrorCode,
+  type PairingRecord,
+} from '../src/index.js';
+
+export const T0 = 1_800_000_000;
+export const RELAYS = ['wss://relay.example.com'];
+
+export interface Actors {
+  identity: Uint8Array;
+  device: Uint8Array;
+  approver: Uint8Array;
+}
+
+export function newActors(): Actors {
+  return { identity: generateSecretKey(), device: generateSecretKey(), approver: generateSecretKey() };
+}
+
+export function pair(a: Actors, previous?: PairingRecord, now = T0): PairedState {
+  const { offer } = createPairingOffer({ deviceSecretKey: a.device, identityPubkey: getPublicKey(a.identity), relays: RELAYS, now });
+  const phone = createPairResponse({ offer, approverSecretKey: a.approver, label: 'Test phone', now: now + 5 });
+  const browser = acceptPairResponse({ offer, deviceSecretKey: a.device, event: phone.event, now: now + 6 });
+  const record = createPairingRecord({ pending: browser, sasConfirmed: true, previous, now: now + 10 });
+  return {
+    record,
+    identityBinding: signBindingAsIdentity(record, a.identity, now + 10),
+    approverBinding: signBindingAsApprover(record, a.approver, now + 10),
+  };
+}
+
+export function expectCode(fn: () => unknown, code: PairingErrorCode): void {
+  try {
+    fn();
+  } catch (e) {
+    if (!(e instanceof PairingError)) throw new Error(`expected PairingError ${code}, got ${String(e)}`);
+    if (e.code !== code) throw new Error(`expected ${code}, got ${e.code}: ${e.message}`);
+    return;
+  }
+  throw new Error(`expected ${code}, but no error was thrown`);
+}
